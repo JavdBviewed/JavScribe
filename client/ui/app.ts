@@ -5946,7 +5946,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     "polish.timeout_s": "单次请求润色服务的超时秒数。本地模型跑长字幕建议调大，如 600。",
     "polish.api_key": "润色服务的 Key。留空 = 保持现值；只会发送到你配置的润色服务地址。",
     "emby.enabled": "字幕生成后通知 Emby 刷新媒体库，新字幕轨立即可选（需服务端能访问到 Emby 地址）。",
-    "emby.url": "Emby 访问地址，如 http://192.168.0.134:8096。",
+    "emby.url": "Emby 访问地址，如 http://192.168.1.100:8096。",
     "emby.api_key": "Emby 管理员 API Key。留空 = 保持现值。",
     "jasna.enabled": "识别前先对音轨做 JASNA 降噪修复。仅当服务端已配置 JASNA 命令（服务端内部设置，不能在此改）时可用。",
     "jasna.output": "修复后音频的文件名模板：{stem}=影片名，{ext}=扩展名，如 {stem}_restored{ext}。",
