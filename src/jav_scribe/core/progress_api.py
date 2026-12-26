@@ -112,6 +112,8 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], False),
     ("subtitle.embedded_langs", "内嵌字幕目标语言（逗号分隔）", "list", None, False),
     ("subtitle.marker", "字幕写入 JavScribe 指纹", "bool", None, False),
+    ("subtitle.output_mode", "字幕输出（MOSS 引擎）", "enum", ["zh", "ja_only", "bilingual"], False),
+    ("subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], False),
     # —— 推理引擎 ——
     ("infer.device", "推理设备", "enum", ["auto", "cpu", "cuda"], False),
     ("infer.model", "字幕模型", "string", None, False),
@@ -122,6 +124,37 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("infer.log_level", "日志级别", "enum", ["DEBUG", "INFO", "WARNING", "ERROR"], False),
     ("infer.batch", "批量推理", "bool", None, False),
     ("infer.max_batch_size", "批处理大小", "int", None, False),
+    # —— 识别引擎（ChickenRice / MOSS）——
+    ("infer.engine", "识别引擎", "enum", ["chickenrice", "moss"], False),
+    ("moss.runtime_dir", "MOSS 运行库目录", "string", None, False),
+    ("moss.model_path", "MOSS 主模型（GGUF）", "string", None, False),
+    ("moss.mmproj_path", "MOSS 音频投影（mmproj）", "string", None, False),
+    ("moss.prompt", "MOSS 转写提示词", "string", None, False),
+    ("moss.hotwords", "MOSS 热词", "string", None, False),
+    ("moss.chunk_target_s", "识别分块上限（秒）", "int", None, False),
+    ("moss.n_ctx", "MOSS 上下文长度", "int", None, False),
+    ("moss.gpu_device", "MOSS GPU 编号", "int", None, False),
+    ("moss.max_new_tokens", "单块最大输出 token（0=自动）", "int", None, False),
+    ("moss.filter_vocalisations", "过滤纯喘息/语气词", "bool", None, False),
+    # —— 独立翻译（MOSS 链路）——
+    ("translate.backend", "翻译后端", "enum", ["llamacpp", "openai"], False),
+    ("translate.target_lang", "目标语言", "string", None, False),
+    ("translate.style", "翻译风格提示", "string", None, False),
+    ("translate.glossary", "自定义术语表（每行 原文-译文）", "string", None, False),
+    ("translate.term_male", "中文默认男部位译词", "string", None, False),
+    ("translate.term_female", "中文默认女部位译词", "string", None, False),
+    ("translate.timeout_s", "翻译请求超时（秒）", "int", None, False),
+    ("translate.cache_enabled", "复用已翻译结果", "bool", None, False),
+    ("translate.openai.base_url", "API 翻译地址（OpenAI 兼容）", "string", None, False),
+    ("translate.openai.model", "API 翻译模型", "string", None, False),
+    ("translate.openai.api_key", "API 翻译 Key", "secret", None, True),
+    ("translate.openai.json_schema", "使用严格 JSON Schema", "bool", None, False),
+    ("translate.openai.batch_size", "API 每批字幕条数", "int", None, False),
+    ("translate.llamacpp.server_path", "llama-server 程序路径", "string", None, False),
+    ("translate.llamacpp.model_path", "本地翻译模型（Hy-MT3 GGUF）", "string", None, False),
+    ("translate.llamacpp.ctx_size", "本地翻译上下文长度", "int", None, False),
+    ("translate.llamacpp.parallel", "本地翻译并发槽数", "int", None, False),
+    ("translate.llamacpp.batch_size", "本地每批字幕条数", "int", None, False),
     # —— VAD 过滤 ——
     ("vad.threshold", "VAD 语音检测阈值", "float", None, False),
     # —— AI 润色（可选 LLM 复核）——
@@ -164,6 +197,8 @@ CONFIG_HINTS: dict[str, str] = {
     "subtitle.skip_embedded": "off = 永不跳过；target = 仅当内嵌轨命中下方目标语言时跳过（推荐）；any = 有任意内嵌字幕轨就跳过。",
     "subtitle.embedded_langs": "「内嵌字幕时跳过」生效时用的目标语言，如 zh、ja，逗号分隔；内嵌轨语言命中即视为已有字幕。",
     "subtitle.marker": "在生成的 srt 末尾追加 JavScribe 指纹（注释 + 0 时长 cue），用于识别本工具产出的文件；幂等，已有指纹不重复写。",
+    "subtitle.output_mode": "MOSS 引擎的字幕输出：zh=仅译文（默认）；ja_only=仅日文（文件名为 <片名>.ja.srt）；bilingual=同一时间轴先日文后译文。ChickenRice 链路固定为译文，不读取此项。",
+    "subtitle.conflict": "目标字幕已存在时：auto=沿用下方「字幕已存在时跳过」与「覆盖已存在字幕」两个旧开关（默认，保持旧行为）；skip=跳过；overwrite=覆盖；rename=另存新文件（如 <片名>.zh (2).srt，不覆盖旧结果）。",
     "infer.device": "cuda = 用服务端 GPU 推理（需已装驱动）；cpu = 纯 CPU（慢很多）；auto = 引擎自行选择。",
     "infer.model": "识别模型目录/名。通常保持不变；改成别的名字前需确认服务端已有该模型。",
     "infer.concurrency": "服务端同时转译的任务数（= 并行加载的模型实例数）。默认 1（串行）；每实例约占 4~6GB 显存（GPU 模式）或相应 CPU 核数。显存充足（如 24GB 显卡）时调 2~3 可提升整批吞吐，单个任务耗时基本不变；显存不足会导致 OOM 失败，请按服务端显卡调整。保存后立即对后续任务生效，运行中任务不受影响。",
@@ -172,6 +207,35 @@ CONFIG_HINTS: dict[str, str] = {
     "infer.log_level": "识别引擎日志详细度。排障用 DEBUG，平时 WARNING 更安静。",
     "infer.batch": "开启后引擎把队列内多个音轨合并成批推理，GPU 利用率与排队吞吐更高。",
     "infer.max_batch_size": "一批最多并行多少条音轨：越大排空越快、显存/内存压力越高；默认 8。",
+    "infer.engine": "识别引擎：chickenrice = 现有 ChickenRice（海南鸡）一步日→中链路（默认）；moss = MOSS 日语识别（带说话人）+ 独立翻译，可选只出译文/仅日文/双语。切换只影响之后提交的任务。",
+    "moss.runtime_dir": "MOSS 使用的 llama.cpp 运行库目录（含 libllama/ggml 共享库）。需与权重的 GGUF 版本匹配。",
+    "moss.model_path": "MOSS 主模型 GGUF 文件路径（如 MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf）。",
+    "moss.mmproj_path": "MOSS 音频投影 mmproj GGUF 文件路径（与主模型配对）。",
+    "moss.prompt": "转写提示词（要求输出时间戳与说话人编号）。留空用内置默认。",
+    "moss.hotwords": "人名/专有名词热词，附加在提示词后，提高识别命中。",
+    "moss.chunk_target_s": "长音频按停顿时切块的目标上限（秒，30~600）。默认 180；块越小越省显存、越容易中断续跑，但块边界越多。",
+    "moss.n_ctx": "MOSS 解码上下文长度。默认 8192；长分块或长提示词不足时调大。",
+    "moss.gpu_device": "使用哪张 GPU（从 0 开始）。多卡服务按卡分配。",
+    "moss.max_new_tokens": "每个分块最多生成多少 token；0 = 按分块时长自动估算。",
+    "moss.filter_vocalisations": "在翻译和排版前过滤连续纯喘息/语气词；默认关闭。只影响 MOSS 链路。",
+    "translate.backend": "翻译后端：llamacpp = 服务端本地的 Hy-MT3 模型（由 llama-server 加载）；openai = 任意 OpenAI 兼容翻译接口。",
+    "translate.target_lang": "翻译目标语言（默认简体中文）。中文繁简转换依赖可选的 opencc；英文等其他语言直接交给模型。",
+    "translate.style": "翻译风格提示（如语气/口吻要求），最多 600 字；不写删句/合并/改格式的要求。",
+    "translate.glossary": "自定义术语表，每行「原文-译文」；同一行的「词1/词2-译文」表示多个原文词对应同一译文。优先级高于默认译词。",
+    "translate.term_male": "中文目标下，原文明确提到男性部位且术语表未另指定时使用的默认译词；留空由模型自译。",
+    "translate.term_female": "中文目标下，原文明确提到女性部位且术语表未另指定时使用的默认译词；留空由模型自译。",
+    "translate.timeout_s": "单次翻译请求的最长等待秒数（5~3600）。",
+    "translate.cache_enabled": "按原文+翻译设置复用已翻好的译文，重跑或改词表时省掉未变条目的请求。",
+    "translate.openai.base_url": "OpenAI 兼容翻译接口地址（如 https://api.deepseek.com 或 http://127.0.0.1:8000/v1）。",
+    "translate.openai.model": "API 翻译使用的模型名。",
+    "translate.openai.api_key": "API 翻译的 Key（留空 = 保持现值）。只发送到上面的接口地址。",
+    "translate.openai.json_schema": "开启时要求接口按严格 JSON Schema 返回；中转端点不支持时关闭，改用普通 JSON 对象输出。",
+    "translate.openai.batch_size": "每次发给 API 的字幕条数（1~200，默认 40）。",
+    "translate.llamacpp.server_path": "llama-server 可执行文件路径；留空则从 PATH 中查找。",
+    "translate.llamacpp.model_path": "本地翻译模型（Hy-MT3-7B 等 GGUF）文件路径。",
+    "translate.llamacpp.ctx_size": "llama-server 的上下文长度（默认 4096）。",
+    "translate.llamacpp.parallel": "llama-server 的并发槽数（默认 1）。",
+    "translate.llamacpp.batch_size": "本地翻译每次发一批的字幕条数（1~60，默认 12）。",
     "vad.threshold": "语音检测阈值 0.01~0.99：越高越抗背景噪声，但轻声可能被切掉；越低越灵敏，但音乐/噪声更容易被当成语音识别。留空用引擎默认 0.5。",
     "polish.enabled": "生成字幕后再用大语言模型通读一遍，修正错译、漏译与不通顺。需同时配置下方地址/模型/Key 才生效。",
     "polish.base_url": "OpenAI 兼容 Chat 接口地址（Ollama / vLLM / 商用 API 均可），如 http://127.0.0.1:11434/v1。",
@@ -243,7 +307,8 @@ def validate_config_updates(values: dict[str, Any]) -> list[tuple[str, str, Any]
             if not isinstance(value, bool):
                 raise ConfigError(f"{path} 需要布尔值")
         elif ftype == "int":
-            nonneg = path == "infer.model_keepalive_s"  # 0 = 关闭常驻（回退一次性进程）
+            # 0 有明确含义的项：常驻秒数 0=关闭常驻；moss 单块最大 token 0=按音频时长自动
+            nonneg = path in ("infer.model_keepalive_s", "moss.max_new_tokens")
             if isinstance(value, bool) or not isinstance(value, int) or value < 0 or (value < 1 and not nonneg):
                 raise ConfigError(f"{path} 需要{'非负整数' if nonneg else '正整数'}")
             if path == "infer.model_keepalive_s" and value > 86400:
@@ -262,6 +327,24 @@ def validate_config_updates(values: dict[str, Any]) -> list[tuple[str, str, Any]
                 raise ConfigError(f"{path} 最大 3650")
             if path == "polish.timeout_s" and not (5 <= value <= 3600):
                 raise ConfigError(f"{path} 需在 5 ~ 3600 之间")
+            if path == "moss.chunk_target_s" and not (30 <= value <= 600):
+                raise ConfigError(f"{path} 需在 30 ~ 600 之间")
+            if path == "moss.n_ctx" and not (2048 <= value <= 131072):
+                raise ConfigError(f"{path} 需在 2048 ~ 131072 之间")
+            if path == "moss.gpu_device" and value > 32:
+                raise ConfigError(f"{path} 最大 32")
+            if path == "moss.max_new_tokens" and value > 65536:
+                raise ConfigError(f"{path} 最大 65536")
+            if path == "translate.timeout_s" and not (5 <= value <= 3600):
+                raise ConfigError(f"{path} 需在 5 ~ 3600 之间")
+            if path == "translate.openai.batch_size" and not (1 <= value <= 200):
+                raise ConfigError(f"{path} 需在 1 ~ 200 之间")
+            if path == "translate.llamacpp.ctx_size" and not (512 <= value <= 131072):
+                raise ConfigError(f"{path} 需在 512 ~ 131072 之间")
+            if path == "translate.llamacpp.parallel" and not (1 <= value <= 16):
+                raise ConfigError(f"{path} 需在 1 ~ 16 之间")
+            if path == "translate.llamacpp.batch_size" and not (1 <= value <= 60):
+                raise ConfigError(f"{path} 需在 1 ~ 60 之间")
         elif ftype == "float":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ConfigError(f"{path} 需要数字")
@@ -300,8 +383,19 @@ def validate_config_updates(values: dict[str, Any]) -> list[tuple[str, str, Any]
             if not isinstance(value, str):
                 raise ConfigError(f"{path} 需要字符串")
             value = value.strip()
-            if len(value) > 512:
-                raise ConfigError(f"{path} 过长（≤512 字符）")
+            # 多行文本（术语表/提示词/风格）与路径给更长的上限
+            if path == "translate.glossary":
+                max_len = 4000
+            elif path == "moss.prompt":
+                max_len = 1000
+            elif path == "translate.style":
+                max_len = 600
+            elif path.endswith("_dir") or path.endswith("_path") or path.endswith("base_url"):
+                max_len = 1024
+            else:
+                max_len = 512
+            if len(value) > max_len:
+                raise ConfigError(f"{path} 过长（≤{max_len} 字符）")
             if path == "subtitle.lang_tag" and not _LANG_TAG_RE.match(value):
                 raise ConfigError("subtitle.lang_tag 需要 2-16 位字母数字（如 zh / ja）")
             if path == "jasna.output":

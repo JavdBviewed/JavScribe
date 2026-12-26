@@ -26,7 +26,17 @@ a = Analysis(
     pathex=["src"],
     binaries=winpty_binaries,
     datas=winpty_datas,
-    hiddenimports=["jav_scribe", *winpty_hiddenimports],
+    hiddenimports=[
+        "jav_scribe",
+        # MOSS 引擎按运行期懒加载，显式列出来保证打包后被收集
+        "jav_scribe.core.moss",
+        "jav_scribe.core.moss.pipeline",
+        "jav_scribe.core.moss.asr",
+        "jav_scribe.core.moss.cache",
+        "jav_scribe.core.moss.translate",
+        "jav_scribe.core.moss.ggml_engine",
+        *winpty_hiddenimports,
+    ],
     hookspath=[],
     runtime_hooks=[],
     excludes=["PySide6"],

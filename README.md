@@ -65,6 +65,7 @@ JAV_ENGINES="服务A=http://<服务端IP>:8300" docker compose -f docker/docker-
 - **远端处理**：客户端只上传 ~35MB opus 音轨，**不传整片**
 - **客户端看板**：多服务聚合、自动均衡调度、批量操作（暂停/继续/重试/取消/改派）、srt 在线预览、服务端设置热改、组件就绪自检、监控趋势图
 - **可选增强**：LLM 润色第二遍（OpenAI 兼容端点）、Emby Refresh 联动、JASNA 马赛克修复、外网代理（`JAV_PROXY`）
+- **可选 MOSS 引擎**：MOSS 日语识别（带说话人）+ 独立翻译（本地 Hy-MT3 或 OpenAI 兼容 API），可输出仅译文/仅日文/双语，已有日文 SRT 可跳过识别直接翻译；原 ChickenRice 链路保留为默认与备用（`infer.engine` 切换，见 `docs/models.md` 第 5 节）
 
 ## 版本与发布
 

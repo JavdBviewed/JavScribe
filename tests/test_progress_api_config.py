@@ -147,12 +147,8 @@ def test_auth_and_masking() -> None:
             code, body = _http("GET", base + "/config", key="k1")
             assert code == 200 and body["ok"] and body["profile"] == "server", (code, body)
             items = {i["path"]: i for i in body["items"]}
-            # 19 基础项 + 3 内嵌字幕/指纹项 + 3 扫描规则项 + 1 缓存保留项
-            # + 5 新增可调项（formats/tag_formats/output_dir/jasna.output/polish.timeout_s）
-            # + 1 转译并发项（infer.concurrency）
-            # + 1 合并批任务数项（infer.coalesce_max_jobs）
-            # + 1 模型常驻项（infer.model_keepalive_s）
-            assert len(items) == 34, len(items)
+            # 34 项既有配置 + MOSS/翻译相关新增项（共 65 项）
+            assert len(items) == 65, len(items)
             assert items["subtitle.lang_tag"]["value"] == "zh"
             assert items["infer.device"]["options"] == ["auto", "cpu", "cuda"]
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]

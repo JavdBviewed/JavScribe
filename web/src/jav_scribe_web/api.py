@@ -1330,7 +1330,52 @@ def build_app(store: EngineStore, poller: Poller, updater: UpdateChecker | None 
             # AUTO 此时已解析为真实服务名 → 按真实服务登记
             _batch_upsert(task.batch_id, task.batch_label, task.engine, task.job_id)
 
+    async def _dispatch_srt(task: UploadTask, srt_tmp: Path) -> None:
+        """已提取好的 .srt 不上音频链路：把字幕文本原样交给服务端，跳过识别。"""
+        if task.engine == AUTO:
+            try:
+                task.engine = pick_engine()
+            except HTTPException as ex:
+                task.phase = "error"
+                task.error = str(ex.detail)
+                return
+            _save_uploads_state()
+            _gate.rekey(task.id, task.engine)
+        entry = store.get(task.engine)
+        assert entry is not None
+        task.phase = "dispatching"
+        eng = JavScribeEngine(task.engine, entry["url"])
+        try:
+            async with _lock_for(task.engine):
+                res = await eng.upload_srt(
+                    srt_tmp.read_bytes(), task.name or "remote.srt",
+                    batch_id=task.batch_id, batch_label=task.batch_label,
+                )
+                task.job_id = res["job_id"]
+                task.cached = bool(res.get("cached"))
+        except Exception as ex:
+            task.phase = "error"
+            task.error = f"服务拒绝任务: {ex}"
+            return
+        finally:
+            await eng.close()
+        task.phase = "done"
+        task.progress = 1.0
+        if task.batch_id and task.job_id:
+            _batch_upsert(task.batch_id, task.batch_label, task.engine, task.job_id)
+
+    async def _run_srt_upload(task: UploadTask, srt_tmp: Path) -> None:
+        try:
+            await _pause_gate_wait(task, "extracting")
+            await _dispatch_srt(task, srt_tmp)
+        finally:
+            task.finished = time.time()
+            srt_tmp.unlink(missing_ok=True)
+
     async def _run_upload(task: UploadTask, video_tmp: Path) -> None:
+        if video_tmp.suffix.lower() == ".srt":
+            await _run_srt_upload(task, video_tmp)
+            return
         audio_tmp = video_tmp.with_suffix(".opus")
         try:
             try:

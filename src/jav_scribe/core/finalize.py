@@ -29,19 +29,53 @@ class FinalizeResult:
     message: str = ""
 
 
+_SRT_LANG_STEM_RE = re.compile(r"^(.*)\.(?:ja|jpn|jp|zh|chs|cht|en|bilingual)$", re.I)
+
+
+def subtitle_stem(source: Path) -> str:
+    """字幕源的有效主名：导入 `foo.ja.srt` 时输出 `foo.zh.srt`，不叠上两层语言标签。"""
+    stem = source.stem
+    if source.suffix.lower() == ".srt":
+        m = _SRT_LANG_STEM_RE.match(stem)
+        if m:
+            return m.group(1)
+    return stem
+
+
+def conflict_policy(sub_cfg: dict) -> str:
+    """已存在字幕时的处理：显式 conflict 优先，auto 沿用旧开关（与旧预检一致）。"""
+    raw = str(sub_cfg.get("conflict") or "auto").strip().lower()
+    if raw in ("skip", "overwrite", "rename"):
+        return raw
+    # 旧行为：skip_if_exists 开着就跳过；关掉后按覆盖处理
+    return "skip" if sub_cfg.get("skip_if_exists", True) else "overwrite"
+
+
+def unique_target(target: Path) -> Path:
+    """另存新文件：依次尝试 `name (2).ext`、`name (3).ext`……"""
+    stem, suffix = target.stem, target.suffix
+    n = 2
+    while True:
+        cand = target.with_name(f"{stem} ({n}){suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
 def target_path_for(source: Path, written: Path, lang_tag: str) -> Path:
     """Compute the final location/name for one written subtitle file."""
     ext = written.suffix.lower().lstrip(".")
+    stem = subtitle_stem(source)
     if ext == "srt":
         # If the engine already wrote a lang-tagged name (rare), keep it.
-        parts = source.stem.split(".")
+        parts = stem.split(".")
         if lang_tag != "none" and parts and parts[-1] == lang_tag:
-            name = f"{source.stem}.srt"  # xxx.zh -> xxx.zh.srt
+            name = f"{stem}.srt"  # xxx.zh -> xxx.zh.srt
         else:
-            name = f"{source.stem}.{lang_tag}.srt" if lang_tag != "none" else f"{source.stem}.srt"
+            name = f"{stem}.{lang_tag}.srt" if lang_tag != "none" else f"{stem}.srt"
         return written.parent / name
     # vtt/lrc/txt: mirror the same naming scheme
-    name = f"{source.stem}.{lang_tag}.{ext}" if lang_tag != "none" else f"{source.stem}.{ext}"
+    name = f"{stem}.{lang_tag}.{ext}" if lang_tag != "none" else f"{stem}.{ext}"
     return written.parent / name
 
 
@@ -51,6 +85,8 @@ def finalize_one(
     sub_cfg: dict,
     log: Optional[LogFn] = None,
     marker_meta: Optional[dict] = None,
+    sanitize: bool = True,
+    lang: Optional[str] = None,
 ) -> FinalizeResult:
     """Move/copy engine output into <stem>.<lang>.<ext> form.
 
@@ -65,7 +101,8 @@ def finalize_one(
         res.message = "保持引擎原始输出"
         return res
 
-    lang = sub_cfg.get("lang_tag", "zh")
+    # 显式 lang 优先（MOSS 引擎按输出模式指定：仅日文=ja，其余=字幕语言标签）
+    lang = lang if lang else sub_cfg.get("lang_tag", "zh")
     out_dir = sub_cfg.get("output_dir")
     base_dir = Path(out_dir).expanduser() if out_dir else source.parent
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -91,7 +128,7 @@ def finalize_one(
     # 防御兜底：引擎偶发产出负时间戳/乱序 cue（见 sanitize_srt_text 注释），
     # 落位前统一清洗，保证最终 srt 合法。
     for w in resolved:
-        if w.suffix.lower() == ".srt":
+        if sanitize and w.suffix.lower() == ".srt":
             sanitize_srt_file(w, log=logf)
 
     for w in resolved:
@@ -104,17 +141,29 @@ def finalize_one(
         if target == w:
             res.final_paths.append(w)
             continue
+        # 导入的字幕文件本身永远不能被覆盖：同语言同名时自动另存
+        if source.suffix.lower() == ".srt" and target.resolve() == source.resolve():
+            target = unique_target(target)
+            logf(f"[finalize] 目标是导入源字幕本身，改为另存: {target.name}")
         if target.exists():
-            if sub_cfg.get("skip_if_exists") and not sub_cfg.get("overwrite"):
+            policy = conflict_policy(sub_cfg)
+            if policy == "skip":
                 res.skipped.append(target)
                 logf(f"[finalize] 已存在，跳过: {target.name}")
                 # 目标已存在时引擎的原始输出没有落位价值，删掉避免残留孤儿文件
                 w.unlink(missing_ok=True)
                 continue
-            # overwrite: replace atomically
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            shutil.move(str(w), str(tmp))
-            os.replace(tmp, target)
+            if policy == "rename":
+                new_target = unique_target(target)
+                logf(f"[finalize] 已存在，另存为: {new_target.name}")
+                target = new_target
+            if target.exists():
+                # overwrite: replace atomically
+                tmp = target.with_suffix(target.suffix + ".tmp")
+                shutil.move(str(w), str(tmp))
+                os.replace(tmp, target)
+            else:
+                shutil.move(str(w), str(target))
         else:
             same_dir = w.parent == base_dir
             if same_dir:
@@ -630,9 +679,10 @@ def sanitize_srt_file(path: Path, log: Optional[LogFn] = None) -> int:
 
 def existing_lang_sub(source: Path, lang: str, ext: str = "srt") -> Path | None:
     """Return the existing <stem>.<lang>.<ext> next to source, if any."""
+    stem = subtitle_stem(source)
     if lang in (None, "", "none"):
-        return source.with_suffix(f".{ext}")
-    p = source.with_name(f"{source.stem}.{lang}.{ext}")
+        return source.with_name(f"{stem}.{ext}")
+    p = source.with_name(f"{stem}.{lang}.{ext}")
     return p if p.is_file() else None
 
 

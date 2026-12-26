@@ -683,8 +683,16 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     else autoDownloadSrt(r, info.videoName);
   }
 
+  function srtOutName(videoName: string): string {
+    let stem = videoName.replace(/\.[^.]+$/, "");
+    if (/\.srt$/i.test(videoName)) {
+      stem = stem.replace(/\.(ja|jpn|jp|zh|chs|cht|en|bilingual)$/i, "");
+    }
+    return stem + SRT_SUFFIX;
+  }
+
   async function doWriteBack(r: JobRow, info: WriteBackInfo) {
-    const srtName = info.videoName.replace(/\.[^.]+$/, "") + SRT_SUFFIX;
+    const srtName = srtOutName(info.videoName);
     try {
       // 幂等预检（10-13-javscribe-client-writeback-guard）：目标 srt 已存在（重复触发 / 用户已
       // 手动放到影片旁）→ 跳过不覆盖；登记已由 maybeWriteBack 消费（跳过并清理登记）
@@ -709,7 +717,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   }
 
   function autoDownloadSrt(r: JobRow, videoName: string) {
-    const srtName = videoName.replace(/\.[^.]+$/, "") + SRT_SUFFIX;
+    const srtName = srtOutName(videoName);
     try {
       platform.downloadSrt(t.getResultUrl(r.engine, r.job_id!), srtName);
       toast(`已自动下载 ${srtName}（此方式无法直接写回源目录，请放到影片同目录）`, "");
@@ -5550,6 +5558,11 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   function dispatchOne(f: File, engine: string, labelPrefix?: string, batch?: { id: string; label?: string }, sink?: ChainSink): Promise<DispatchOutcome> {
     const s = sink || pipelineSink();
     const prefix = labelPrefix || "";
+    if (/\.srt$/i.test(f.name)) {
+      // 已有字幕：原样上传，服务端（MOSS 链路）跳过识别只翻译
+      s.mode("server");
+      return serverUpload(f, engine, prefix, batch, s);
+    }
     const rerun = (f as File & { _javRerun?: boolean })._javRerun === true;
     const mode = rerun ? "local" : effectiveMode(f);
     const Jav = jav();

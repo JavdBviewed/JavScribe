@@ -2345,7 +2345,7 @@ function registerIpc(): void {
     const r = await dialog.showOpenDialog(win as BrowserWindow, {
       title: "选择影片文件",
       properties: ["openFile"],
-      filters: [{ name: "视频文件", extensions: [...VIDEO_EXTS] }],
+      filters: [{ name: "视频或已有字幕", extensions: [...VIDEO_EXTS, "srt"] }],
     });
     if (r.canceled || !r.filePaths.length) return null;
     const p = r.filePaths[0];

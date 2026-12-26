@@ -143,6 +143,44 @@ class JavScribeEngine(EngineAdapter):
             raise EngineUploadError(f"service rejected upload: HTTP {r.status_code}")
         return {"job_id": str(r.json()["job_id"]), "cached": False}
 
+    async def upload_srt(
+        self,
+        data: bytes,
+        source_name: str,
+        batch_id: str | None = None,
+        batch_label: str | None = None,
+    ) -> dict:
+        """已有日文字幕上传（跳过识别直接翻译）：ext=srt 走同一套内容寻址上传。"""
+        sha1 = hashlib.sha1(data).hexdigest()
+        client = self._get_client()
+        source_header = {"X-Source-Name": quote(source_name, safe="")}
+        try:
+            ck = await client.get(
+                f"{self.url}/cache/check",
+                params={"sha1": sha1, "size": len(data), "ext": "srt"},
+            )
+            if ck.status_code == 200 and ck.json().get("cached") is True:
+                sub = await client.post(
+                    f"{self.url}/upload/submit",
+                    params={"sha1": sha1, "ext": "srt",
+                            "batch_id": batch_id, "batch_label": batch_label},
+                    headers=source_header,
+                )
+                if sub.status_code == 201:
+                    d = sub.json()
+                    return {"job_id": str(d.get("job_id") or ""), "cached": True}
+        except httpx.HTTPError:
+            pass
+        r = await client.put(
+            f"{self.url}/upload",
+            params={"ext": "srt", "sha1": sha1, "batch_id": batch_id, "batch_label": batch_label},
+            content=data,
+            headers={**source_header, "Content-Type": "application/octet-stream"},
+        )
+        if r.status_code != 201:
+            raise EngineUploadError(f"service rejected subtitle upload: HTTP {r.status_code}")
+        return {"job_id": str(r.json()["job_id"]), "cached": False}
+
     async def result(self, job_id: str) -> tuple[bytes, str]:
         r = await self._get_client().get(f"{self.url}/jobs/{job_id}/result")
         r.raise_for_status()

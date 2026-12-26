@@ -12,6 +12,9 @@ dependencies = [
     # Windows headless 链路需要 ConPTY 驱动 ChickenRice infer（tqdm 进度在
     # GBK 管道下会乱码）；Linux 纯 Popen 用不到，条件依赖避免多余安装。
     'pywinpty>=2.2.1; sys_platform == "win32"',
+    # MOSS 识别内核（纯 NumPy 的 Whisper 前端与音频分块）与中文繁简转换
+    "numpy>=1.26",
+    "opencc-python-reimplemented>=0.1.7",
 ]
 
 [dependency-groups]

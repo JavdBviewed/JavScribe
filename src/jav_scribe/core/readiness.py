@@ -174,19 +174,40 @@ def _check_proxy() -> tuple[dict, Optional[str]]:
 def build_readiness_report(cfg: dict[str, Any]) -> dict[str, Any]:
     """汇总各组件状态。cfg = 活动 profile 段（与 /health 同口径）。"""
     proxy_item, proxy = _check_proxy()
-    items: list[dict] = [
-        _check_model(cfg),
-        _check_vad(cfg),
-        _check_feature(cfg),
-        _check_ffmpeg(cfg),
-        _check_gpu(cfg),
-        _check_disk(cfg),
-        _check_watch(cfg),
-        _check_polish(cfg),
-        _check_emby(cfg),
-        _check_jasna(cfg),
-        proxy_item,
-    ]
+    engine = str((cfg.get("infer") or {}).get("engine") or "chickenrice").strip().lower()
+    if engine == "moss":
+        # MOSS 链路不依赖 ChickenRice 的模型/VAD/特征文件；内核只走 CUDA
+        gpu_item = _check_gpu(cfg)
+        if str((cfg.get("infer") or {}).get("device") or "auto") == "cpu":
+            gpu_item = _item(
+                "gpu", "GPU / 驱动", "fail",
+                "MOSS 链路需要 CUDA，当前 infer.device=cpu；请改为 cuda/auto，或把引擎切回 chickenrice",
+                required=True,
+            )
+        items: list[dict] = [
+            *_check_moss(cfg),
+            _check_ffmpeg(cfg),
+            gpu_item,
+            _check_disk(cfg),
+            _check_watch(cfg),
+            _check_emby(cfg),
+            _check_jasna(cfg),
+            proxy_item,
+        ]
+    else:
+        items = [
+            _check_model(cfg),
+            _check_vad(cfg),
+            _check_feature(cfg),
+            _check_ffmpeg(cfg),
+            _check_gpu(cfg),
+            _check_disk(cfg),
+            _check_watch(cfg),
+            _check_polish(cfg),
+            _check_emby(cfg),
+            _check_jasna(cfg),
+            proxy_item,
+        ]
     ready = all(it["status"] == "ok" for it in items if it["required"])
     return {
         "ok": True,
@@ -196,3 +217,62 @@ def build_readiness_report(cfg: dict[str, Any]) -> dict[str, Any]:
         "proxy": _mask_proxy(proxy) if proxy else None,
         "items": items,
     }
+
+
+def _check_moss(cfg: dict[str, Any]) -> list[dict]:
+    """MOSS 链路的模型、运行库与翻译后端就绪检查（只做本地检查）。"""
+    moss = cfg.get("moss") or {}
+    items: list[dict] = []
+
+    runtime_dir = str(moss.get("runtime_dir") or "").strip()
+    if runtime_dir and Path(runtime_dir).is_dir():
+        names = ("libllama.so", "llama.dll", "libllama.dylib")
+        found = [n for n in names if (Path(runtime_dir) / n).is_file()]
+        if found:
+            items.append(_item("moss_runtime", "MOSS llama.cpp 运行库", "ok", str(Path(runtime_dir)), required=True))
+        else:
+            items.append(_item("moss_runtime", "MOSS llama.cpp 运行库", "fail",
+                               f"目录里未找到 llama 共享库：{runtime_dir}", required=True))
+    else:
+        items.append(_item("moss_runtime", "MOSS llama.cpp 运行库", "fail",
+                           "未配置 moss.runtime_dir 或目录不存在", required=True))
+
+    model_path = str(moss.get("model_path") or "").strip()
+    if model_path and Path(model_path).is_file():
+        size_gb = Path(model_path).stat().st_size / 1024 ** 3
+        items.append(_item("moss_model", "MOSS 识别模型", "ok", f"{Path(model_path).name}（{size_gb:.2f} GB）", required=True))
+    else:
+        items.append(_item("moss_model", "MOSS 识别模型", "fail",
+                           "未配置 moss.model_path 或文件不存在", required=True))
+
+    mmproj_path = str(moss.get("mmproj_path") or "").strip()
+    if mmproj_path and Path(mmproj_path).is_file():
+        size_gb = Path(mmproj_path).stat().st_size / 1024 ** 3
+        items.append(_item("moss_mmproj", "MOSS 音频投影", "ok", f"{Path(mmproj_path).name}（{size_gb:.2f} GB）", required=True))
+    else:
+        items.append(_item("moss_mmproj", "MOSS 音频投影", "fail",
+                           "未配置 moss.mmproj_path 或文件不存在", required=True))
+
+    tr = cfg.get("translate") or {}
+    backend = str(tr.get("backend") or "llamacpp").lower()
+    if backend == "openai":
+        base_url = str(tr.get("openai.base_url") or "").strip()
+        model = str(tr.get("openai.model") or "").strip()
+        if base_url and model:
+            items.append(_item("translate", "翻译后端（API）", "ok", f"{model} @ {base_url}"))
+        else:
+            items.append(_item("translate", "翻译后端（API）", "fail",
+                               "未配置 translate.openai.base_url 或 translate.openai.model", required=True))
+    else:
+        server = str(tr.get("llamacpp.server_path") or "").strip() or (shutil.which("llama-server") or "")
+        model_path = str(tr.get("llamacpp.model_path") or "").strip()
+        problems: list[str] = []
+        if not server or not Path(server).is_file():
+            problems.append("未找到 llama-server（配置 llamacpp.server_path 或加入 PATH）")
+        if not model_path or not Path(model_path).is_file():
+            problems.append("未配置 translate.llamacpp.model_path 或文件不存在")
+        if problems:
+            items.append(_item("translate", "翻译后端（本地）", "fail", "；".join(problems), required=True))
+        else:
+            items.append(_item("translate", "翻译后端（本地）", "ok", f"{Path(server).name} · {Path(model_path).name}"))
+    return items

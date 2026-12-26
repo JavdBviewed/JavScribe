@@ -32,7 +32,7 @@ from ..constants import (
     VIDEO_EXTS,
 )
 from .emby import EmbyConfig, refresh_for_video
-from .finalize import existing_lang_sub, finalize_one
+from .finalize import conflict_policy, existing_lang_sub, finalize_one
 from .subprobe import probe_embedded_subs, should_skip_embedded
 from .log_parser import LogParser
 from .polish import PolishConfig, polish_srt
@@ -173,6 +173,9 @@ class Engine:
         self._last_batch_files = 0   # 最近一次进程覆盖文件数
         self._last_batch_jobs = 0    # 最近一次进程覆盖 Job 数
         self._rtf = RtfHistory(Path(data_dir) / "rtf-history.json") if data_dir else None
+        self._data_dir = Path(data_dir) if data_dir else None
+        self._moss_cache = None
+        self._moss_cache_lock = threading.Lock()
         # 任务历史持久化：serve 重建后「已完成」任务仍在任务表可见
         self._jobs_path = Path(data_dir) / JOBS_HISTORY_NAME if data_dir else None
         self._jobs_lock = threading.Lock()
@@ -195,6 +198,12 @@ class Engine:
         self._load_batch_pause_state()
         self._live_thread = threading.Thread(target=self._live_loop, daemon=True)
         self._live_thread.start()
+
+    @property
+    def engine_kind(self) -> str:
+        """识别引擎：chickenrice（现状默认）或 moss（MOSS 识别 + 独立翻译）。"""
+        raw = str((self.cfg.get("infer") or {}).get("engine") or "chickenrice").strip().lower()
+        return raw if raw in ("chickenrice", "moss") else "chickenrice"
 
     @property
     def model_loaded(self) -> bool:
@@ -282,7 +291,8 @@ class Engine:
         JAVSCRIBE_NO_WARM=1 供测试环境显式钉死经典路径（fake 引擎无 --server 协议）。
         """
         return (
-            sys.platform.startswith("linux")
+            self.engine_kind == "chickenrice"
+            and sys.platform.startswith("linux")
             and self.model_keepalive_s > 0
             and os.environ.get("JAVSCRIBE_NO_WARM") != "1"
         )
@@ -308,15 +318,16 @@ class Engine:
     # Submission
     # ------------------------------------------------------------------
     def expand(self, paths: list[Path | str]) -> list[Path]:
+        exts = ALL_EXTS_SET | ({".srt"} if self.engine_kind == "moss" else set())
         out: list[Path] = []
         seen: set[Path] = set()
         for p in paths:
             p = Path(p).expanduser()
             if p.is_dir():
                 for f in sorted(p.rglob("*")):
-                    if f.is_file() and f.suffix.lower() in ALL_EXTS_SET:
+                    if f.is_file() and f.suffix.lower() in exts:
                         self._add_unique(f, out, seen)
-            elif p.is_file() and p.suffix.lower() in ALL_EXTS_SET:
+            elif p.is_file() and p.suffix.lower() in exts:
                 self._add_unique(p, out, seen)
         return out
 
@@ -853,7 +864,7 @@ class Engine:
                     self._force_embedded.discard(key)
                     forced = True
             target = existing_lang_sub(task.path, lang)
-            if target is not None and sub_cfg.get("skip_if_exists", True):
+            if target is not None and conflict_policy(sub_cfg) == "skip":
                 task.status = TaskStatus.SKIPPED
                 task.phase = TaskPhase.DONE
                 task.progress = 1.0
@@ -861,7 +872,7 @@ class Engine:
                 task.finished = time.time()
                 self.log(f"[engine] 跳过（字幕已存在）: {task.path.name}")
                 continue
-            if not forced and mode != "off":
+            if not forced and mode != "off" and task.path.suffix.lower() != ".srt":
                 subs = probe_embedded_subs(task.path, log=self.log)
                 skip, reason = should_skip_embedded(
                     sub_cfg, [x["language"] for x in subs]
@@ -938,6 +949,9 @@ class Engine:
         return picked
 
     def _pipeline(self, job: Job) -> None:
+        if self.engine_kind == "moss":
+            self._pipeline_moss(job)
+            return
         # 开跑门：与 pause_job 同一把锁，commit / requeue 二选一，零竞态窗口。
         # 若挂起发生在 drain 派发之后、此处提交之前 → 回到队首重排，不占资源。
         with self._sched_lock:
@@ -996,6 +1010,132 @@ class Engine:
                 self._count_terminals([j])
                 self._save_jobs()
                 self.log(f"[engine] ===== 任务 {j.id} 结束（coalesce 并入 {job.id}） =====")
+
+    # ------------------------------------------------------------------
+    # MOSS 引擎：识别 → 翻译 → 输出（每个文件串行，不参与 ChickenRice 的合并/warm pool）
+    # ------------------------------------------------------------------
+    def _moss_lang_tag(self) -> str:
+        sub = self.cfg.get("subtitle", {})
+        if str(sub.get("output_mode") or "zh").strip().lower() == "ja_only":
+            return "ja"
+        return str(sub.get("lang_tag") or DEFAULT_LANG_TAG) or DEFAULT_LANG_TAG
+
+    def _get_moss_cache(self):
+        with self._moss_cache_lock:
+            if self._moss_cache is None:
+                from .moss.cache import MossCache
+
+                base = self._data_dir if self._data_dir is not None else Path.home() / ".jav_scribe"
+                self._moss_cache = MossCache(base / "cache" / "asr-chunks.db")
+            return self._moss_cache
+
+    def _pipeline_moss(self, job: Job) -> None:
+        with self._sched_lock:
+            if job.paused or (job.batch_id is not None and job.batch_id in self._batch_paused):
+                self._pending_jobs.insert(0, job)
+                job.committed = False
+                requeue = True
+            else:
+                job.committed = True
+                requeue = False
+        if requeue:
+            self.log(f"[engine] 任务 {job.id} 已冻结（开跑前，重新排队）")
+            self._release_slot()
+            return
+
+        sub_cfg = self.cfg.get("subtitle", {})
+        lang = self._moss_lang_tag()
+        mode = str(sub_cfg.get("skip_embedded", "target") or "target").lower()
+        ready = self._precheck_job(job, lang, sub_cfg, mode)
+        ready_ids = {id(t) for t in ready}
+        for idx, task in enumerate(job.files):
+            if id(task) not in ready_ids:
+                continue
+            if job.cancel_requested or self._stop_evt.is_set():
+                task.status = TaskStatus.CANCELED
+                task.message = "已取消" if job.cancel_requested else "服务停止"
+                task.finished = time.time()
+                with self._inflight_lock:
+                    self._inflight_files.discard(task.path.resolve())
+                continue
+            try:
+                self._process_one_moss(job, task, idx)
+            finally:
+                with self._inflight_lock:
+                    self._inflight_files.discard(task.path.resolve())
+        if (self.cfg.get("polish") or {}).get("enabled"):
+            self.log("[engine] MOSS 链路已带译文校验，跳过 AI 润色设置")
+        self._emby_job(job)
+
+    def _process_one_moss(self, job: Job, task: Task, task_index: int) -> None:
+        task.started = time.time()
+        task.status = TaskStatus.RUNNING
+        task.live_phase = "moss"
+        task.live_phase_started = task.started
+        task.phase = TaskPhase.QUEUED
+        task.phase_detail = "准备中"
+        task.progress = 0.0
+        task.eta_s = None
+        task.finished = None
+
+        def phase(name: str) -> None:
+            if name == "transcribing":
+                task.phase = TaskPhase.SUBTITLING
+                task.phase_detail = "识别中"
+            elif name == "translating":
+                task.phase = TaskPhase.TRANSLATING
+                task.phase_detail = "翻译中"
+            elif name == "rendering":
+                task.phase = TaskPhase.FINALIZING
+                task.phase_detail = "生成字幕中"
+
+        def progress(frac: float, detail: str) -> None:
+            task.progress = max(task.progress, min(0.99, float(frac)))
+            if detail:
+                task.phase_detail = detail
+
+        cancel_check = lambda: bool(job.cancel_requested or self._stop_evt.is_set())
+        try:
+            # 懒导入：未装 numpy 的服务端仍可正常使用 ChickenRice 引擎
+            from .moss.errors import JobCancelledError as MossCancelledError
+            from .moss.pipeline import run_moss_task
+
+            if task.path.suffix.lower() != ".srt" and not self._restore(task):
+                raise RuntimeError("输入预处理失败")
+            result = run_moss_task(
+                task.source, self.cfg, data_dir=self._data_dir, job_id=job.id, task_index=task_index,
+                cache=self._get_moss_cache(), log=self.log, cancel_check=cancel_check,
+                on_phase=phase, on_progress=progress,
+            )
+            dur = result.get("duration_s")
+            if dur:
+                task.duration_s = float(dur)
+            task.output_files = [Path(result["out_path"])]
+            self._finalize_task(task, str(result.get("lang_tag") or self._moss_lang_tag()), job)
+            task.status = TaskStatus.DONE
+            task.message = "完成"
+            task.progress = 1.0
+            task.phase = TaskPhase.DONE
+        except ImportError as exc:
+            task.status = TaskStatus.ERROR
+            task.message = f"MOSS 引擎依赖缺失：{exc}（需安装 numpy 与 opencc 后重试）"
+            self.log(f"[moss] {task.message}")
+        except MossCancelledError as exc:
+            task.status = TaskStatus.CANCELED
+            task.message = "已取消" if job.cancel_requested else "服务停止"
+            self.log(f"[moss] {task.path.name} 已中止: {exc}")
+        except Exception as exc:  # noqa: BLE001 - 单文件失败不得拖垮整个队列
+            text = str(exc) or type(exc).__name__
+            task.status = TaskStatus.ERROR
+            if looks_like_oom(text):
+                task.oom = True
+                task.message = OOM_MESSAGE
+            else:
+                task.message = text[:500]
+            self.log(f"[moss] {task.path.name} 失败: {text[:500]}")
+        finally:
+            task.finished = time.time()
+            task.eta_s = None
 
     def _maybe_oom_retry(self, job: Job, extra_jobs: list[Job]) -> bool:
         """C：OOM 一次自动重试（serve 0.2.12，E4 验证路径的服务端内化）。
@@ -1349,6 +1489,9 @@ class Engine:
         for job in list(self.jobs):
             for t in job.files:
                 if t.status == TaskStatus.RUNNING and t.phase == TaskPhase.SUBTITLING:
+                    # MOSS 链路自己上报分块进度（live_phase = moss），不走 ChickenRice 的插值带
+                    if getattr(t, "live_phase", "") == "moss":
+                        continue
                     self._update_live_task(t, now)
 
     def _update_live_task(self, t: Task, now: float) -> None:
@@ -1442,7 +1585,8 @@ class Engine:
         sub_cfg = self.cfg.get("subtitle", {})
         meta = self._marker_meta(task, job) if sub_cfg.get("marker", True) else None
         res = finalize_one(
-            task.source, written, sub_cfg, log=self.log, marker_meta=meta
+            task.source, written, sub_cfg, log=self.log, marker_meta=meta,
+            sanitize=self.engine_kind != "moss", lang=lang,
         )
         task.output_files = res.final_paths or task.output_files
         if res.skipped:

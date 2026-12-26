@@ -27,6 +27,8 @@ from ..constants import (
 
 DEFAULTS: dict[str, Any] = {
     "infer": {
+        # 识别引擎：chickenrice = 现有一步链路（默认）；moss = MOSS 识别 + 独立翻译
+        "engine": "chickenrice",
         # Command that produces subtitles (ChickenRice infer.exe on Windows,
         # `python -m ...` / uv run on Linux). May include args; file paths are
         # appended by the engine.
@@ -59,6 +61,44 @@ DEFAULTS: dict[str, Any] = {
         "embedded_langs": [DEFAULT_LANG_TAG],
         # 生成 srt 尾部写入 JavScribe 指纹 cue（0 时长 + HTML 注释）
         "marker": True,
+        # MOSS 引擎的字幕输出：zh=仅译文 / ja_only=仅日文 / bilingual=日文+译文
+        "output_mode": "zh",
+        # 目标已存在：auto=沿用 skip_if_exists/overwrite（旧行为）/ skip / overwrite / rename（另存）
+        "conflict": "auto",
+    },
+    # MOSS 识别（weights 与 llama.cpp 运行库由服务端管理员自行放置）
+    "moss": {
+        "runtime_dir": "",
+        "model_path": "",
+        "mmproj_path": "",
+        "prompt": "",
+        "hotwords": "",
+        "chunk_target_s": 180,
+        "n_ctx": 8192,
+        "gpu_device": 0,
+        "max_new_tokens": 0,
+        "filter_vocalisations": False,
+    },
+    # MOSS 链路的独立翻译阶段（本地 Hy-MT3 或 OpenAI 兼容 API）
+    "translate": {
+        "backend": "llamacpp",
+        "target_lang": "简体中文",
+        "style": "",
+        "glossary": "",
+        "term_male": "",
+        "term_female": "",
+        "timeout_s": 300,
+        "cache_enabled": True,
+        "openai.base_url": "",
+        "openai.model": "",
+        "openai.api_key": "",
+        "openai.json_schema": True,
+        "openai.batch_size": 40,
+        "llamacpp.server_path": "",
+        "llamacpp.model_path": "",
+        "llamacpp.ctx_size": 4096,
+        "llamacpp.parallel": 1,
+        "llamacpp.batch_size": 12,
     },
     "polish": {
         "enabled": False,

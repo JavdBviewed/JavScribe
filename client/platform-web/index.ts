@@ -38,7 +38,9 @@ export const webPlatform: PlatformAdapter = {
     try {
       const [h] = await fsWin.showOpenFilePicker!({
         multiple: false,
-        types: [{ description: "视频文件", accept: { "video/*": VIDEO_EXTS.map((e) => "." + e) } }],
+        types: [
+          { description: "视频或已有字幕", accept: { "video/*": VIDEO_EXTS.map((e) => "." + e), "text/plain": [".srt"] } },
+        ],
       });
       const f = await h.getFile();
       const dirHandle = await (h as FileSystemFileHandle & {

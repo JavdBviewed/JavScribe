@@ -29,6 +29,7 @@ class TaskPhase(Enum):
     RESTORING = "restoring"
     RESTORED = "restored"
     SUBTITLING = "subtitling"
+    TRANSLATING = "translating"
     FINALIZING = "finalizing"
     POLISHING = "polishing"
     DONE = "done"
