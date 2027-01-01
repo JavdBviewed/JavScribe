@@ -225,7 +225,7 @@ export async function goView(page: Page, view: "engines" | "dispatch" | "jobs" |
 
 /** 冷启动 + 等引擎在线（health 文案 v<客户端版本> · 服务 1/1 在线） */
 export async function waitForReady(page: Page) {
-  await page.getByText(/服务 1\/1 在线/).first().waitFor({ timeout: 25_000 });
+  await page.getByText(/本地核心/).first().waitFor({ timeout: 25_000 });
 }
 
 /** 同 userData 重启（localStorage / engines.json 持久化验证） */

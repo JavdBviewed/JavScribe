@@ -80,7 +80,12 @@ interface AppState {
   _fsFileDir: FileSystemDirectoryHandle | null; // 当前单文件所选目录句柄（File System Access API，用于写回源目录）
 }
 
-const savedExtract = localStorage.getItem("javweb_extract");
+function localEngineName(): string {
+  const list = state.engines || [];
+  const local = list.find((e) => e.name === "本地服务端" || e.name === "本地核心");
+  return (local || list[0])?.name || "";
+}
+
 
 // 分页档位（任务表与扫描表共用）：默认 10，用户可在分页器上切换并持久化
 const PAGE_SIZES: number[] = [10, 20, 50, 100, 500];
@@ -128,9 +133,7 @@ const state: AppState = {
   _batchCollapsed: new Set(),
   _entryCount: 0,
   latestServe: null,
-  extractMode: savedExtract === "auto" || savedExtract === "local" || savedExtract === "server"
-    ? savedExtract
-    : "auto",
+  extractMode: "local",
   autoSave: localStorage.getItem("javweb_autosave") === "1",
   ccfg: null,
   writeBackJobs: new Map(),
@@ -528,7 +531,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (migrateInterrupted(ledger.children, Date.now(), "客户端退出，任务链路断开")) saveLedgerStore();
   });
   // ---------- 静态表单元素句柄（HTML 固定节点，轮询不重建，取一次即可） ----------
-  const engineSelect = $("engine-select") as HTMLSelectElement;
   const engineName = $("engine-name") as HTMLInputElement;
   const engineUrl = $("engine-url") as HTMLInputElement;
   const engineKey = $("engine-key") as HTMLInputElement;
@@ -540,7 +542,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   const folderX = $("folder-x") as HTMLButtonElement;
   const chipX = $("chip-x") as HTMLButtonElement;
   const dispatchGo = $("dispatch-go") as HTMLButtonElement;
-  const extractSelect = $("extract-select") as HTMLSelectElement;
   const autosave = $("autosave") as HTMLInputElement;
   const scanPath = $("scan-path") as HTMLInputElement;
   if (platform.kind === "desktop") scanPath.placeholder = "本机绝对路径（如 D:\\Videos 或 /media/jav）";
@@ -1171,7 +1172,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         t.listBatches ? t.listBatches().catch(() => null) : Promise.resolve(null),
       ]);
       const allOnline = health.online === health.engines && health.engines > 0;
-      $("health").textContent = `v${health.version} · 服务 ${health.online}/${health.engines} 在线`;
+      $("health").textContent = `v${health.version} · ${health.online > 0 ? "本地核心" : "核心离线"}`;
       $("health").style.color = allOnline ? "" : "var(--err)";
       $("foot-ver").textContent = "v" + health.version;
       renderEngines(engines);
@@ -1593,6 +1594,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   function renderEngines(list: Engine[]) {
     state.engines = list;
     const grid = $("engine-grid");
+    if (!grid) return; // 单体版移除「字幕服务」页
     $("engines-empty").hidden = list.length > 0;
     const cards = new Map<string, EngCardEl>();
     for (const c of Array.from(grid.children)) cards.set((c as HTMLElement).dataset.name ?? "", c as EngCardEl);
@@ -1671,7 +1673,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (box._mhtml !== html) { box._mhtml = html; box.innerHTML = html; }
   }
 
-  $("engine-grid").onclick = async (ev) => {
+  const engineGrid = $("engine-grid") as HTMLElement | null;
+  if (engineGrid) engineGrid.onclick = async (ev) => {
     const target = ev.target as HTMLElement;
     const bal = target.closest<HTMLElement>(".bal-chk");
     if (bal) {
@@ -1838,26 +1841,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const localPauseBtn = isLocalRow && !!t.pauseLocalTask && j.status === "running"
       ? `<button type="button" class="dl-btn pause-local" data-tid="${esc(j.task_id)}" title="暂停本机管线：停止排队/提取；恢复需重新提取音轨并提交">&#9208; 暂停</button>`
       : "";
-    // 本机行改派目的地服务（仅排队/已暂停、未提交服务）：实时改道——
-    // 排队中等待登记立即跟随新服务组；auto=派发时刻按实时负载选最闲
-    const reassignCtl = isLocalRow && !!t.reassignLocal && !j.job_id
-      && (j.phase === "queued" || j.phase === "paused")
-      ? `<select class="reassign-sel" data-tid="${esc(j.task_id)}" title="改派目的地服务（排队/暂停中实时生效）">${reassignOptions(j.engine)}</select>`
-        + `<button type="button" class="dl-btn reassign-go" data-tid="${esc(j.task_id)}" title="应用改派">&#10230;</button>`
-      : "";
+    const reassignCtl = "";
     // 取消（运行中/排队，未挂起）：协作式——排队立即收尾；运行中检查点中止；已生成字幕保留
     const cancel = (j.status === "running" || j.status === "pending") && j.job_id && !j.paused && !isLedger
       ? `<button type="button" class="dl-btn cancel" data-eng="${esc(j.engine)}" data-jid="${esc(j.job_id)}" title="终止排队/未开始文件；运行中将在检查点中止，已生成字幕保留">&#10006; 取消</button>`
       : "";
-    // 换服务重跑（仅 desktop）：复用本地音轨缓存向其他服务提交新任务。
-    // 0.2.47：从终态放宽到 排队/运行/暂停（cancel-first：先取消原任务再重交，防双活）；
-    // data-file 传显示主名（remote 行 file 是 opus hash，传 hash 缓存必 miss → 既有 bug 修复）
-    const rerunNonTerminal = j.job_id && (st === "pending" || st === "running" || st === "paused");
-    const rerunBtn = (platform.kind === "desktop" && j.file && !isPendingRow && !isGhost
-      && j.local !== false
-      && ((j.status === "done" || j.status === "error" || j.status === "skipped") || rerunNonTerminal))
-      ? `<button type="button" class="dl-btn rerun" data-file="${esc(primary)}" data-eng="${esc(j.engine)}" data-jid="${esc(j.job_id || "")}" data-status="${esc(st)}" data-fp="${esc(j.file_path || "")}" title="${rerunNonTerminal ? "先取消原服务上的任务（排队中立即终止；运行中检查点中止，已生成字幕保留），再向另一个服务端重新提交（音轨缓存或源视频直读）" : "复用该影片的本地音轨缓存或源视频，选择另一个服务端重新提交"}">&#8644; 重跑</button>`
-      : "";
+    const rerunBtn = "";
     // 行优先 pending 子行（未开始、未提交服务）：单行取消 = 不进队列、不占在途（链已开跑不给按钮）
     const pendCancel = pendQueued
       ? `<button type="button" class="dl-btn pend-cancel" data-pkey="${esc(key)}" title="取消该子任务（尚未开始，不会提交服务）">&#10006; 取消</button>`
@@ -1884,7 +1873,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt].join("\u0001");
     const html = `
       <label class="job-chk-box"><input type="checkbox" class="job-chk" data-key="${esc(key)}"${sel ? " checked" : ""}${pendNoJob || isGhost ? " disabled" : ""} aria-label="勾选任务（批量操作）"></label>
-      <div class="job-cell" title="${j.engine === "auto" ? "派发时按实时负载自动选择服务" : ""}">${esc(j.engine === "auto" ? "⚖ 自动均衡" : j.engine)}</div>
       <div class="job-name"><div class="fn">${esc(primary)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
       <div><span class="pill p-${esc(st)}"><i></i>${STATUS_ZH[st] || esc(st)}</span>${srcTag}${wb}${ss}${offTag}</div>
       <div class="prog"><div class="bar${isRun ? " live" : ""}"><div style="width:${pct}%"></div></div><span class="pct mono">${pct}%</span><span class="eta"></span></div>
@@ -3679,10 +3667,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   // 「刷新状态」：立即重探测所有服务（web 触发工作台 poller 一轮；desktop 绕过 main 3s 快照）
   {
     const btn = $("engine-refresh-btn") as HTMLButtonElement | null;
-    if (!btn) throw new Error("engine-refresh-btn 缺失");
-    if (typeof t.refreshEngines !== "function") {
-      btn.remove(); // 形态不支持（理论分支）：隐藏按钮
-    } else {
+    if (btn && typeof t.refreshEngines === "function") {
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;
         btn.disabled = true;
@@ -3697,7 +3682,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         } finally {
           btn.disabled = false;
           btn.innerHTML = prev;
-          refresh(); // 以新快照重渲服务列表
+          refresh();
         }
       });
     }
@@ -3726,7 +3711,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     ($("engine-key-reveal") as HTMLButtonElement).textContent = reveal ? "隐藏 Key" : "查看 Key";
   });
 
-  engineForm.onsubmit = async (ev) => {
+  if (engineForm) engineForm.onsubmit = async (ev) => {
     ev.preventDefault();
     const name = engineName.value.trim();
     const url = engineUrl.value.trim();
@@ -3761,52 +3746,10 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     }
   }
 
-  const engineHint = $("engine-hint") as HTMLDivElement | null;
-  function updateEngineHint() {
-    if (!engineHint) return;
-    const v = engineSelect.value;
-    engineHint.textContent = v === "auto"
-      ? "⚖ 自动均衡：派发/提交时刻按实时负载选最闲服务（推荐）；扫描目录提交按在途把文件摊给各服务；任务表内可逐条/批量改派"
-      : (v ? `已绑定「${v}」：整批只发该服务、不参与均衡（任务表内可改派）` : "");
-  }
+  function updateEngineHint(): void { /* 单体版没有服务选择 */ }
 
-  function renderSelect(engines: Engine[]) {
-    const sel = engineSelect;
-    if (!engines.length) {
-      if (sel.dataset.sig !== "empty") {
-        sel.dataset.sig = "empty";
-        sel.innerHTML = '<option value="">（先添加服务）</option>';
-      }
-      updateGo();
-      return;
-    }
-    const online = engines.filter((e) => e.online);
-    const pool = online.length ? online : engines;
-    // auto 选项：≥2 台服务即可用。派发时刻实时选最闲：web 由工作台服务端 pick_engine 解析，
-    // desktop 由客户端 resolveAutoEngine 解析（数据源=客户端在途记账，desktop v0.2.32+）
-    const canAuto = engines.length >= 2;
-    // 选项集（auto 可用性+名称+在线态）无变化不重建：避免 5s 轮询周期性重绘把用户手选静默打回第一项
-    const sig = (canAuto ? "auto|" : "") + pool.map((e) => `${e.name}:${e.online ? 1 : 0}`).join("|");
-    if (sel.dataset.sig === sig) {
-      updateGo();
-      updateEngineHint();
-      return;
-    }
-    const prev = sel.value;
-    sel.dataset.sig = sig;
-    const autoOpt = canAuto
-      ? `<option value="auto">⚖ 自动均衡（${engines.length} 台服务，实时选最闲）</option>`
-      : "";
-    sel.innerHTML = autoOpt + pool
-      .map((e) => `<option value="${esc(e.name)}">${esc(e.name)}${engineHostHint(e)}${e.online ? "" : "（离线）"}</option>`)
-      .join("");
-    // 现存选中（用户本次手选）> auto（默认：派发时刻实时调度）> 第一项。
-    // 不再回读 localStorage 记忆值——历史记忆值导致整批静默绑死单台服务（09-25 批）。
-    const prevValid = !!prev && (prev === "auto" ? canAuto : pool.some((e) => e.name === prev));
-    if (prevValid) sel.value = prev;
-    else if (canAuto) sel.value = "auto";
+  function renderSelect(_engines: Engine[]): void {
     updateGo();
-    updateEngineHint();
   }
 
   function pendingCount() {
@@ -3816,7 +3759,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
 
   function updateGo() {
     const n = pendingCount();
-    const ok = n > 0 && !!engineSelect.value; // 0.2.53 需求①：批次在跑不再门控入口（可并发建新主任务）
+    const ok = n > 0 && !!localEngineName(); // 0.2.53 需求①：批次在跑不再门控入口（可并发建新主任务）
     dispatchGo.disabled = !ok;
     dispatchGo.innerHTML = n > 1 ? "&#9654; 开始生成（" + n + " 项）" : "&#9654; 开始生成";
     updateScanGo();
@@ -3825,16 +3768,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   function updateScanGo() {
     const scanActive = !!state.scanTask && ["queued", "running", "paused"].includes(state.scanTask.status);
     scanGo.disabled =
-      !scanPath.value.trim() || !engineSelect.value || scanActive; // 0.2.53 需求①：批次在跑可发起新扫描任务
+      !scanPath.value.trim() || !localEngineName() || scanActive; // 0.2.53 需求①：批次在跑可发起新扫描任务
   }
 
-  engineSelect.onchange = () => {
-    // 即时持久化：手选即生效，轮询刷新/重启后保留（修复「选了远程却提交到本地服务端」）
-    if (engineSelect.value) localStorage.setItem("javweb_engine", engineSelect.value);
-    updateEngineHint();
-    updateGo();
-    watchPump();
-  };
   scanPath.oninput = updateScanGo;
 
   // ---------- 扫描目录「浏览」：web 形态目录浏览弹窗（客户端部署机文件系统）；desktop 形态原生对话框 ----------
@@ -4491,7 +4427,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   folderX.onclick = () => { if (!state.busy) clearFolder(); };
 
   dispatchGo.onclick = () => {
-    const engine = engineSelect.value;
+    const engine = localEngineName();
     if (!engine) return; // 0.2.53 需求①：批次在跑可提交（单文件重复提交由 fileDispatching 挡）
     if (state.folderFiles) { startBatch(engine); return; }
     if (!state.file) return;
@@ -4671,7 +4607,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   function pumpDispatch(): void {
     for (const fn of [...pumpSlots]) fn();
     if (singleQueuedFile && state.file === singleQueuedFile && !state.folderFiles) { // 0.2.53 需求①：去 busy 门控，保留 canDispatch 封顶
-      const engine = engineSelect.value;
+      const engine = localEngineName();
       if (engine && canDispatch(engine)) startSingle(engine);
     }
   }
@@ -5441,10 +5377,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   }
 
   // ---------- 音轨提取模式：auto（≤1.6GB 本地）/ local（仅本地）/ server（整片上传） ----------
-  function effectiveMode(f: File): "local" | "server" {
-    if (state.extractMode === "server") return "server";
-    if (state.extractMode === "local") return "local";
-    return jav() && jav()!.fits(f) ? "local" : "server";
+  function effectiveMode(_f: File): "local" | "server" {
+    // 单体版只有本机提取；整片直传服务端已随服务端一起移除
+    return "local";
   }
 
   function labelPipeline(mode: "local" | "server") {
@@ -5697,13 +5632,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     }, 1000);
   }
 
-
-  // ---------- 音轨提取模式（默认 auto，记忆选择） ----------
-  extractSelect.value = state.extractMode;
-  extractSelect.onchange = (ev) => {
-    state.extractMode = (ev.target as HTMLSelectElement).value as "auto" | "local" | "server";
-    localStorage.setItem("javweb_extract", state.extractMode);
-  };
 
   // ---------- 完成后自动写回源目录（默认关） ----------
   autosave.checked = state.autoSave;
@@ -6669,26 +6597,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   }
 
   scanGo.onclick = async () => {
-    const engine = engineSelect.value;
+    const engine = localEngineName();
     const path = scanPath.value.trim();
-    if (!engine || !path) return; // 0.2.53 需求①：批次在跑可发起新扫描（入口 disabled 判定已同步放开）
-    if (engine === "auto") {
-      const cands = (state.engines || []).filter((x) => x.online && x.enabled !== false);
-      if (!cands.length) {
-        toast("自动均衡没有可用服务（全部离线，或都没勾选「参与均衡」）", "err");
-        return;
-      }
-      if (!cands.some((x) => x.has_key)) {
-        toast("参与均衡的服务都未登记 API Key，请先在「服务设置」里登记", "err");
-        return;
-      }
-    } else {
-      const e = (state.engines || []).find((x) => x.name === engine);
-      if (!e || !e.has_key) {
-        toast("请先在「服务设置」里为这个服务登记 API Key，才能扫描", "err");
-        return;
-      }
-    }
+    if (!engine || !path) return; // 本机核心不可用或未填路径
     if (platform.kind === "web" && /^[a-zA-Z]:[\\/]/.test(path)) {
       toast("这是浏览器电脑的本地路径（如 D:\\Videos）。「扫描目录」只能读客户端部署机上的目录（如 /media/jav）；要处理浏览器电脑上的文件夹，请用上方「选择文件夹」", "err");
       return;
@@ -6892,7 +6803,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (truncated) text += (text ? " · " : "") + "列表已截断（仅前 5000 项）";
     $("scan-count").textContent = text;
     const button = scanSubmit;
-    button.disabled = n === 0 || !engineSelect.value; // 0.2.53 需求①：批次在跑可提交扫描
+    button.disabled = n === 0 || !localEngineName(); // 0.2.53 需求①：批次在跑可提交扫描
     button.innerHTML = "&#9654; 生成字幕（已选择 " + n + " 项）";
     // 「回写所选」：desktop-only；已选中 ∩ 已生成未落盘 ≥1 才可点（回写不重跑生成）
     const wbBtn = $("scan-writeback") as HTMLButtonElement;
@@ -6931,7 +6842,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   };
 
   scanSubmit.onclick = async () => {
-    const engine = engineSelect.value;
+    const engine = localEngineName();
     const files = dedupScanChecked(); // 0.2.61：「进行中」查重（跳过项留表解除勾选 + toast）
     if (!engine || !files.length) return; // 0.2.53 需求①：批次在跑可提交扫描
     // 0.2.53 需求③：本主任务本机提音轨并发（分组循环前捕获一次，desktop/web 两构造点共用）
@@ -7130,7 +7041,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           if (st.failed) parts.push(`失败 ${st.failed}（文件变化后自动重试）`);
           if (watchQueue.length) {
             parts.push(`等待 ${watchQueue.length}`);
-            if (!engineSelect.value) parts.push("未选择服务");
           }
           if (watchDispatchingPath) {
             parts.push(`<b>生成中：${esc(watchDispatchingPath.split(/[\\/]/).pop() || watchDispatchingPath)}</b>`);
@@ -7148,13 +7058,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           if (state.busy || watchDispatchingPath) return;
           const it = watchQueue[0];
           if (!it) { watchRender(); return; }
-          let engine = engineSelect.value;
-          if (!engine) { watchRender(); return; } // 未选服务：留队列等（onchange / 5s 轮询会再触发）
-          if (engine === "auto") {
-            const real = resolveAutoEngine();
-            if (!real || !canDispatch(real)) return; // 无候选/全满：留队列等（5s 安全网重触发）
-            engine = real;
-          } else if (!canDispatch(engine)) {
+          const engine = localEngineName();
+          if (!engine) { watchRender(); return; }
+          if (!canDispatch(engine)) {
             return; // S4 在途封顶：留队列等（refresh / watchPump 5s 安全网重触发）
           }
           watchQueue.shift();

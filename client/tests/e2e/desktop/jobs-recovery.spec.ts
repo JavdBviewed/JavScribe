@@ -57,7 +57,6 @@ function makeFakeFfmpeg(): { dir: string; bin: string } {
 
 /** 扫描目录 → 按勾选策略提交（同 ledger.spec：默认全选；names 指定则只勾这些文件） */
 async function submitScan(page: Page, dir: string, names?: string[]): Promise<void> {
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill(dir);
   await page.click("#scan-go");
   const rows = page.locator("#scan-table tbody tr");

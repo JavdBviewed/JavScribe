@@ -75,22 +75,8 @@ const REWRITES = [
   [WEB_FOOTER_BLOCK, ""],
   ["mp4 / mkv / ts / mov … 小文件只传音轨，大文件传整片<span class=\"help\" tabindex=\"0\" data-tip=\"默认在你自己的浏览器里提取音轨，只上传 ~35MB 音频（≤1.6GB）；更大的文件自动改传整片，原片只到所选服务，不出该服务所在机器。\">?</span>",
    "mp4 / mkv / ts / mov … 小文件只传音轨，大文件传整片<span class=\"help\" tabindex=\"0\" data-tip=\"在本机提取音轨，只上传 ~35MB 音频（无大小限制）；选「整片直传字幕服务」时完整视频直接传给所选服务。\">?</span>"],
-  ['<select id="extract-select">',
-   '<select id="extract-select" title="本机提取音轨，只上传音频（无大小限制）；「整片直传字幕服务」= 完整视频直接传给所选服务，由服务端提取">'],
-  ['<option value="auto">自动（推荐，≤1.6GB 本地）</option>',
-   '<option value="auto">自动（推荐，本机提取）</option>'],
-  ['<option value="local">仅浏览器本地</option>',
-   '<option value="local">仅本机提取</option>'],
-  ['<option value="server">整片上传本服务</option>',
-   '<option value="server">整片直传字幕服务</option>'],
   ["仅对「选择文件 / 选择文件夹」上传的影片有效：任务完成后把 srt 自动写回影片原目录（页面需以 https 访问并保持打开；拖入或浏览器不支持时改为自动下载，需手动放到影片旁）。「扫描目录」任务无需勾选——完成后字幕自动落回客户端部署机影片旁（Web 形态即本页面所在机器）。",
    "仅对「选择文件 / 选择文件夹」选取或拖入的本机影片有效：任务完成后把 srt 自动写回影片原目录；写回失败时改为自动下载（保存对话框）。「扫描目录」任务无需勾选——完成后字幕自动落回本机影片旁。"],
-  ["自动：小文件（≤1.6GB）在你自己的浏览器里提音轨、只传音频；大文件或本地提取失败时改传整片，由所选服务提取。浏览器本地首次约需下载 30MB 引擎，之后有缓存。",
-   "自动：小文件（≤1.6GB）在本机提音轨、只传音频；大文件或本地提取失败时改传整片，由所选服务提取。本机提取用系统 ffmpeg（未安装或提取失败时可改用「整片直传字幕服务」）。"],
-  ['用上方表单添加，或用环境变量 <span class="mono">JAV_ENGINES="名称=URL"</span> 预置',
-   '用上方表单添加，或用环境变量 <span class="mono">JAVSCRIBE_ENGINES="名称=URL"</span> 预置'],
-  // demo 试听：web 形态 /demo/ 由 publicDir(vendor) 提供；桌面 publicDir 关闭，
-  // 绝对路径在 file:// 下解析到磁盘根必 404 → 改相对路径 + 构建后补拷 vendor/demo
   ["<audio id=\"demo-audio\" preload=\"auto\" src=\"/demo/ja-hello.mp3\"></audio>",
    "<audio id=\"demo-audio\" preload=\"auto\" src=\"./demo/ja-hello.mp3\"></audio>"],
 ];

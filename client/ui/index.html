@@ -45,28 +45,6 @@
 </aside>
 
 <main>
-  <section id="sec-engines">
-    <div class="sec-head">
-      <div class="sec-title"><span class="kicker">Services</span><h2>字幕服务</h2></div>
-      <button type="button" id="engine-add-btn" class="btn" title="登记一台字幕服务端（JavScribe Serve）">＋ 添加服务</button>
-      <button type="button" id="engine-refresh-btn" class="btn" title="立即重新探测所有服务的在线状态 / 版本 / 运行任务数">⟳ 刷新状态</button>
-    </div>
-    <div id="local-serve-status" hidden>
-      <span id="local-serve-lamp" class="watch-lamp" aria-hidden="true"></span>
-      <span id="local-serve-status-text"></span>
-    </div>
-    <div id="local-serve-hint" hidden>
-      <div class="ls-hint-title"><span class="watch-lamp" aria-hidden="true"></span>未检测到本地服务端</div>
-      <div class="muted small">把 <b>JavScribe Serve</b> 放进本客户端所在目录，启动时自动拉起并登记为「本地服务端」，字幕就在本机生成。已有远程字幕服务器？用上方表单填地址即可。</div>
-    </div>
-    <div id="engine-grid"></div>
-    <div id="engines-empty" class="empty">
-      <div class="empty-icon">&#9673;</div>
-      <div>还没有字幕服务</div>
-      <div class="muted small">用上方表单添加，或用环境变量 <span class="mono">JAV_ENGINES="名称=URL"</span> 预置</div>
-    </div>
-  </section>
-
   <section id="sec-dispatch" class="view-on">
     <div class="sec-head">
       <div class="sec-title"><span class="kicker">Generate</span><h2>生成字幕</h2></div>
@@ -128,19 +106,6 @@
     </div>
 
     <div id="dispatch-bar">
-      <label class="field">
-        <span class="field-label">选择服务<span class="help" tabindex="0" data-tip="选择由哪台字幕服务端处理：音轨上传到该服务、字幕在该服务上生成。选「⚖ 自动均衡」（≥2 台服务时出现）则每台新任务派发时实时分给在途任务最少的在线服务；服务卡片上的「参与均衡」可临时把某台移出均衡池。">?</span></span>
-        <select id="engine-select"></select>
-      </label>
-      <div class="muted small" id="engine-hint"></div>
-      <label class="field">
-        <span class="field-label">音轨提取<span class="help" tabindex="0" data-tip="自动：小文件（≤1.6GB）在你自己的浏览器里提音轨、只传音频；大文件或本地提取失败时改传整片，由所选服务提取。浏览器本地首次约需下载 30MB 引擎，之后有缓存。">?</span></span>
-        <select id="extract-select">
-          <option value="auto">自动（推荐，≤1.6GB 本地）</option>
-          <option value="local">仅浏览器本地</option>
-          <option value="server">整片上传本服务</option>
-        </select>
-      </label>
       <button id="dispatch-go" class="btn btn-primary" disabled>&#9654; 开始生成</button>
       <label class="field" style="flex-direction:row;align-items:center;gap:7px;padding-bottom:11px">
         <span class="field-label">本机提并发<span class="help" tabindex="0" data-tip="本主任务本机提音轨并发，空=客户端设置音轨并发（1-8）">?</span></span>
@@ -248,7 +213,6 @@
     </div>
     <div class="job-head mono">
       <span class="job-chk-box"><input type="checkbox" id="job-sel-all" aria-label="全选当前筛选结果"></span>
-      <span>服务<span class="help" tabindex="0" data-tip="处理该任务的字幕服务端（名称为添加服务时填的展示名）。"></span></span>
       <span>文件<span class="help" tabindex="0" data-tip="客户端登记时的原始视频名。"></span></span>
       <span>状态<span class="help" tabindex="0" data-tip="排队：等待服务端处理；运行中：正在识别；完成 / 失败 / 跳过 / 已取消 为终态。"></span></span>
       <span>进度<span class="help" tabindex="0" data-tip="按已识别语音时长占全片时长估算；排队中为 0。"></span></span>
@@ -266,8 +230,6 @@
       <button type="button" class="dl-btn bulk-act" data-act="cancel" title="取消所选服务任务：排队立即终止，运行中检查点中止，已生成字幕保留">&#10006; 取消</button>
       <button type="button" class="dl-btn bulk-act" data-act="ledger-clear" title="清除所选本地记录行（本机派发账本，不通知服务端；终态与中断行均可）">&#10006; 清除记录</button>
       <button type="button" class="dl-btn bulk-act" data-act="ledger-rerun" title="重跑所选中断行：重新提取音轨并提交服务（需源文件路径存在；原服务在线回原服务，否则自动均衡）">&#8635; 重跑</button>
-      <select id="job-bulk-engine" class="bulk-engine-sel" title="改派目的地服务（仅本机排队/暂停行生效）"></select>
-      <button type="button" class="dl-btn bulk-act assign" data-act="assign" title="把所选本机排队/暂停任务改派到左侧选定服务：排队中实时改道，自动=派发时刻按实时负载选最闲">&#8680; 改派</button>
       <button type="button" class="icon-btn bulk-clear" title="清除全部选择">&#10005;</button>
     </div>
     <div id="job-list" class="table-wrap"></div>
@@ -333,40 +295,6 @@
       <button type="button" id="modal-x" class="icon-btn" title="关闭">&#10005;</button>
     </div>
     <div id="modal-body" class="modal-body"></div>
-  </div>
-</div>
-<div id="engine-add-backdrop" hidden>
-  <div id="engine-add-modal" role="dialog" aria-modal="true" aria-labelledby="engine-add-title">
-    <div class="modal-head">
-      <h2 id="engine-add-title">添加字幕服务</h2>
-      <span class="help" tabindex="0" data-tip="名称：展示名，随意起；地址：服务端 JavScribe Serve 的访问地址（一般为 http://服务端IP:8300）；API Key：服务端设置了 JAVSCRIBE_API_KEY 时必填，用于进「服务设置」修改服务端参数。不填也能提交生成任务。">?</span>
-      <button type="button" id="engine-add-x" class="icon-btn" title="关闭">&#10005;</button>
-    </div>
-    <form id="engine-form" autocomplete="off">
-      <div class="modal-body">
-        <label class="field">
-          <span class="field-label">名称</span>
-          <input id="engine-name" placeholder="展示名，如 我的字幕服务" required maxlength="40">
-        </label>
-        <label class="field">
-          <span class="field-label">地址</span>
-          <input id="engine-url" type="url" placeholder="http://服务端IP:8300" required>
-        </label>
-        <label class="field">
-          <span class="field-label">API Key（可选）</span>
-          <input id="engine-key" type="password" placeholder="服务端设置了 JAVSCRIBE_API_KEY 时必填" maxlength="128">
-        </label>
-        <div id="engine-edit-copies" class="eng-edit-copies" hidden>
-          <button type="button" class="btn btn-small" id="engine-copy-url" title="复制该服务地址到剪贴板">复制地址</button>
-          <button type="button" class="btn btn-small" id="engine-copy-key" title="复制该服务 API Key 到剪贴板">复制 Key</button>
-          <button type="button" class="btn btn-small" id="engine-key-reveal" title="显示/隐藏 API Key">查看 Key</button>
-        </div>
-        <div class="eng-add-actions">
-          <button type="submit" id="engine-add-submit" class="btn btn-primary">添加服务</button>
-          <button type="button" id="engine-add-cancel" class="btn">取消</button>
-        </div>
-      </div>
-    </form>
   </div>
 </div>
 <div id="job-cleanup-backdrop" hidden>

@@ -5,7 +5,7 @@ import net from "node:net";
 
 test.beforeEach(async ({ page }) => {
   // 页面已随 fixture 冷启动完成（引擎 mock 在线、Key 预置）
-  await expect(page.locator("#health")).toHaveText(`v${CLIENT_VERSION} · 服务 1/1 在线`);
+  await expect(page.locator("#health")).toHaveText(`v${CLIENT_VERSION} · 本地核心`);
 });
 
 test("桌面壳结构（frameless 标题栏 + 侧边栏导航 + 默认视图 dispatch + 三 section 顺序）", async ({ page }) => {
@@ -22,16 +22,13 @@ test("桌面壳结构（frameless 标题栏 + 侧边栏导航 + 默认视图 dis
   // 默认视图 = dispatch（新 userData，localStorage 空）
   await expect(page.locator(".view-tab[data-view=dispatch]")).toHaveClass(/on/);
   await expect(page.locator("#sec-dispatch")).toHaveClass(/view-on/);
-  await expect(page.locator("#sec-engines")).not.toHaveClass(/view-on/);
   await expect(page.locator("#sec-jobs")).not.toHaveClass(/view-on/);
   const sections = await page.locator("main > section").evaluateAll((els) => els.map((e) => e.id));
-  expect(sections).toEqual(["sec-engines", "sec-dispatch", "sec-jobs", "sec-ccfg", "sec-logs"]);
-  await expect(page.locator("#sec-engines h2")).toHaveText("字幕服务");
+  expect(sections).toEqual(["sec-dispatch", "sec-jobs", "sec-ccfg", "sec-logs"]);
   await expect(page.locator("#sec-dispatch h2")).toHaveText("生成字幕");
   await expect(page.locator("#sec-jobs h2")).toHaveText("字幕任务");
   await expect(page.locator("#sec-ccfg h2")).toHaveText("设置");
   await expect(page.locator("#sec-logs h2")).toHaveText("日志中心");
-  await expect(page.locator("#sec-engines .kicker")).toHaveText("Services");
   await expect(page.locator("#sec-dispatch .kicker")).toHaveText("Generate");
   await expect(page.locator("#sec-jobs .kicker")).toHaveText("Tasks");
   await expect(page.locator("#sec-ccfg .kicker")).toHaveText("Settings");
@@ -84,20 +81,10 @@ test("拖放区结构（桌面措辞：本机提取、无大小限制）", async
   await expect(page.locator("#folder-chip")).toBeHidden();
 });
 
-test("派单栏结构（提取模式三选项桌面措辞 + autosave）", async ({ page }) => {
-  await expect(page.locator("#engine-select")).toBeVisible();
-  const opts = page.locator("#extract-select option");
-  await expect(opts).toHaveCount(3);
-  expect(await opts.nth(0).evaluate((e) => (e as HTMLOptionElement).value)).toBe("auto");
-  expect(await opts.nth(1).evaluate((e) => (e as HTMLOptionElement).value)).toBe("local");
-  expect(await opts.nth(2).evaluate((e) => (e as HTMLOptionElement).value)).toBe("server");
-  await expect(opts.nth(0)).toHaveText("自动（推荐，本机提取）");
-  await expect(opts.nth(1)).toHaveText("仅本机提取");
-  await expect(opts.nth(2)).toHaveText("整片直传字幕服务");
+test("派单栏结构（本机提取唯一路径 + autosave）", async ({ page }) => {
   await expect(page.locator("#dispatch-go")).toBeDisabled();
   await expect(page.locator("#autosave")).not.toBeChecked();
   await expect(page.getByText("完成后写回源目录")).toBeVisible();
-  // autosave 说明桌面措辞（help 提示）：写回失败走保存对话框
   await expect(page.locator(".autosave-chk .help")).toHaveAttribute("data-tip", /写回失败时改为自动下载（保存对话框）/);
 });
 
@@ -127,10 +114,10 @@ test("任务行显示添加时间与完成时间", async ({ page, request }) => 
 test("任务看板结构（列序/筛选/分页/空态）", async ({ page }) => {
   await goView(page, "jobs");
   const head = page.locator(".job-head > span");
-  // 10 列：首列批量勾选框 + 末列行操作；「添加于/完成于」独立两列（10-09 需求）
-  await expect(head).toHaveCount(10);
+  // 9 列：首列批量勾选框 + 末列行操作（单体版去掉「服务」列）
+  await expect(head).toHaveCount(9);
   expect(await head.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(
-    ["", "服务", "文件", "状态", "进度", "位置", "耗时", "添加于", "完成于", ""],
+    ["", "文件", "状态", "进度", "位置", "耗时", "添加于", "完成于", ""],
   );
   // 旧 #job-stats 统计行已删：计数内嵌筛选按钮（web/desktop 同一契约）
   expect(await page.locator("#job-stats").count()).toBe(0);
