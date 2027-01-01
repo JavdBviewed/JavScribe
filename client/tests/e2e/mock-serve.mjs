@@ -43,6 +43,20 @@ const CONFIG_ITEMS = [
   ["scan.subtitle_patterns", "已有字幕判定后缀（逗号分隔）", "list", null, false, [".zh.srt", ".srt"]],
   ["scan.recurse", "扫描时进入子目录", "bool", null, false, true],
   ["storage.retention_days", "缓存保留天数（音轨/字幕）", "int", null, false, 7],
+  ["subtitle.output_mode", "字幕输出", "enum", ["zh", "ja_only", "bilingual"], false, "zh"],
+  ["subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], false, "auto"],
+  ["subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], false, "target"],
+  ["subtitle.embedded_langs", "内嵌字幕目标语言", "list", null, false, ["zh"]],
+  ["subtitle.filter_vocalisations", "过滤纯喘息 / 语气词", "bool", null, false, false],
+  ["translate.target_lang", "目标语言", "string", null, false, "简体中文"],
+  ["translate.style", "翻译风格提示", "string", null, false, ""],
+  ["translate.glossary", "自定义术语表", "string", null, false, ""],
+  ["translate.term_male", "中文默认男部位译词", "string", null, false, ""],
+  ["translate.term_female", "中文默认女部位译词", "string", null, false, ""],
+  ["translate.cache_enabled", "复用已翻译结果", "bool", null, false, true],
+  ["transcribe.chunk_target_s", "长音频分块上限（秒）", "int", null, false, 180],
+  ["transcribe.language", "转写语言", "string", null, false, "ja"],
+  ["transcribe.prompt", "转写提示词", "string", null, false, ""],
 ];
 const SPEC = Object.fromEntries(CONFIG_ITEMS.map(([p, l, t, o, s]) => [p, { label: l, type: t, options: o, secret: s }]));
 
@@ -88,6 +102,13 @@ const state = {
   // jobs_list = GET /jobs（无 detail）、jobs_list_detail = GET /jobs?detail=1、jobs_detail = GET /jobs/<id>
   reqCount: { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 },
   legacyDetail: false,  // 模拟老 serve：GET /jobs?detail=1 → 404（回退路径 e2e 用）
+  // 模型供应商（单体版设置页）：默认空列表，e2e 通过接口添加
+  providers: [],
+  roles: {
+    transcription: { provider: "", model: "" },
+    translation: { provider: "", model: "" },
+    proofread: { provider: "", model: "" },
+  },
 };
 
 function metricsCounts() {
@@ -323,7 +344,7 @@ const server = http.createServer((req, res) => {
         });
       }
       if (sub === "resume") { state.paused = false; return send(200, { ok: true }); }
-      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; applyTick(); return send(200, { ok: true }); }
+      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = []; state.roles = { transcription: { provider: '', model: '' }, translation: { provider: '', model: '' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
       if (sub === "restart-jobs") { state.jobs.clear(); return send(200, { ok: true }); }
       if (sub === "lose-next-admission") { state.loseNextAdmission = true; return send(200, { ok: true }); }
       if (sub === "hide-jobs") { return readBody().then((b) => { state.hideJobs = !!JSON.parse(b || "{}").hide; return send(200, { ok: true }); }); }
@@ -509,6 +530,13 @@ const server = http.createServer((req, res) => {
       });
       return send(200, { ok: true, profile: "default", items });
     }
+    if (parts[0] === "providers") {
+      const providers = state.providers.map((p) => ({
+        id: p.id, name: p.name, base_url: p.base_url,
+        api_key: p.api_key ? "***" : "", has_key: !!p.api_key,
+      }));
+      return send(200, { ok: true, providers, roles: state.roles });
+    }
     if (parts[0] === "scan") {
       if (!checkKey()) return;
       const raw = url.searchParams.get("path") || "";
@@ -616,6 +644,76 @@ const server = http.createServer((req, res) => {
     const j = jobOf([t], { source_kind: "remote", label: source, batch_id: bId, batch_label: bLabel });
     if (token) state.requests.set(token, j.id);
     return send(201, { ok: true, job_id: j.id, file: source, cached: true });
+  }
+
+  // ---- 模型供应商（单体版设置页）----
+  if (req.method === "POST" && parts.length === 1 && parts[0] === "providers") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      if (!body.name) return sendErr(400, "请填写供应商名称");
+      if (!/^https?:\/\//.test(String(body.base_url || ""))) return sendErr(400, "接口地址需要以 http:// 或 https:// 开头");
+      let p = body.id ? state.providers.find((x) => x.id === body.id) : null;
+      if (body.id && !p) return sendErr(404, "供应商不存在");
+      if (p) {
+        p.name = body.name; p.base_url = String(body.base_url).replace(/\/+$/, "");
+        if (body.api_key) p.api_key = body.api_key;
+      } else {
+        p = { id: "p_" + Math.random().toString(36).slice(2, 12), name: body.name, base_url: String(body.base_url).replace(/\/+$/, ""), api_key: body.api_key || "" };
+        state.providers.push(p);
+      }
+      return send(200, { ok: true, provider: { id: p.id, name: p.name, base_url: p.base_url, api_key: p.api_key ? "***" : "", has_key: !!p.api_key }, providers: state.providers.map((x) => ({ id: x.id, name: x.name, base_url: x.base_url, api_key: x.api_key ? "***" : "", has_key: !!x.api_key })), roles: state.roles });
+    });
+    return;
+  }
+  if (req.method === "POST" && parts.length === 2 && parts[0] === "providers" && parts[1] === "test") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      const p = body.id ? state.providers.find((x) => x.id === body.id) : null;
+      if (body.id && !p) return sendErr(404, "供应商不存在");
+      const base = String(body.base_url || p?.base_url || "");
+      if (!base) return sendErr(400, "请填写接口地址");
+      if (base.includes("fail")) return send(200, { ok: false, error: "接口返回 401：API Key 不正确或没有权限" });
+      return send(200, { ok: true, models: ["MOSS-Transcribe", "Qwen4-35B-A3B-Uncensored"], latency_ms: 12 });
+    });
+    return;
+  }
+  if (req.method === "POST" && parts.length === 2 && parts[0] === "providers" && parts[1] === "delete") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      state.providers = state.providers.filter((x) => x.id !== body.id);
+      for (const k of ["transcription", "translation", "proofread"]) {
+        if (state.roles[k].provider === body.id) state.roles[k] = { provider: "", model: "" };
+      }
+      return send(200, { ok: true, providers: state.providers.map((x) => ({ id: x.id, name: x.name, base_url: x.base_url, api_key: x.api_key ? "***" : "", has_key: !!x.api_key })), roles: state.roles });
+    });
+    return;
+  }
+  if (req.method === "PUT" && parts.length === 1 && parts[0] === "roles") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      const incoming = body.roles;
+      if (!incoming || typeof incoming !== "object") return sendErr(400, "roles 必须是对象");
+      const merged = {};
+      for (const k of ["transcription", "translation", "proofread"]) {
+        const src = incoming[k] || state.roles[k] || { provider: "", model: "" };
+        merged[k] = { provider: String(src.provider || ""), model: String(src.model || "") };
+      }
+      state.roles = merged;
+      return send(200, { ok: true, roles: state.roles });
+    });
+    return;
   }
 
   // ---- PUT /config ----

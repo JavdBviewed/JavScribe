@@ -241,6 +241,38 @@ export interface BulkResult {
 export type ConfigType = "bool" | "enum" | "list" | "int" | "float" | "secret" | "text";
 
 /** 服务端 /config 展平后的单个设置项 */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  base_url: string;
+  /** 已设置时为 "***"，否则为空串 */
+  api_key: string;
+  has_key: boolean;
+}
+
+export interface RoleBinding {
+  provider: string;
+  model: string;
+}
+
+export interface RolesConfig {
+  transcription: RoleBinding;
+  translation: RoleBinding;
+  proofread: RoleBinding;
+}
+
+export interface ProvidersPayload {
+  providers: ProviderInfo[];
+  roles: RolesConfig;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  models?: string[];
+  latency_ms?: number;
+  error?: string;
+}
+
 export interface ConfigItem {
   path: string;
   label: string;

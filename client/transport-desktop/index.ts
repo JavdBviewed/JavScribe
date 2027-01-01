@@ -9,7 +9,7 @@
 
 import { TransportError, type PauseAllResult, type Transport, type UploadDispatch, type UploadProgress } from "../core/transport";
 import type {
-  BatchOpResult, BatchRecord, ClientConfig, ConfigItem, Engine, Health, JobRow, JobSummary, MetricsResponse, ReadinessPayload, ScanResult, ScanTaskSnapshot, UpdateInfo, UploadStatus,
+  BatchOpResult, BatchRecord, ClientConfig, ConfigItem, Engine, Health, JobRow, JobSummary, MetricsResponse, ProviderTestResult, ProvidersPayload, ReadinessPayload, RolesConfig, ScanResult, ScanTaskSnapshot, UpdateInfo, UploadStatus,
 } from "../core/types";
 import type { JavDesktop, UploadDispatchResult } from "../core/desktop-bridge";
 
@@ -131,6 +131,11 @@ export const desktopTransport: Transport = {
   retryJob: (engine, jobId) => call<{ jobId: string }>("retryJob", engine, jobId),
   cancelJob: (engine, jobId) => call<{ status: string }>("cancelJob", engine, jobId),
   getConfig: (name) => call<ConfigItem[]>("getConfig", name),
+  getProviders: (name) => call<ProvidersPayload>("getProviders", name),
+  saveProvider: (name, provider) => call<ProvidersPayload>("saveProvider", name, JSON.stringify(provider)),
+  deleteProvider: (name, id) => call<ProvidersPayload>("deleteProvider", name, id),
+  testProvider: (name, probe) => call<ProviderTestResult>("testProvider", name, JSON.stringify(probe)),
+  putRoles: (name, roles) => call<{ roles: RolesConfig }>("putRoles", name, JSON.stringify(roles)),
   getClientConfig: () => call<ClientConfig>("getClientConfig"),
   putClientConfig: (cfg) => call("putClientConfig", JSON.stringify(cfg)),
   // 就绪自检：main 侧把错误包装进 payload（ok=false），不 throw，UI 降级展示

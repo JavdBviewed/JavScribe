@@ -35,12 +35,7 @@ test("engineMetrics：main IPC 直连 serve /metrics/json → 服务卡片监控
   const bad = await icall(page, "engineMetrics", "no-such");
   expect(bad.ok).toBe(true);
   expect(bad.data).toEqual({ ok: false, error: "unsupported" });
-  // 卡片渲染：mock 无 GPU → 「队列深度」行 + sparkline 趋势图（历史预填 40 点）
-  await goView(page, "engines");
-  const box = page.locator('#engine-grid .eng[data-name="mock"] .eng-metrics');
-  await expect(box).not.toContainText("监控数据加载中", { timeout: 20_000 });
-  await expect(box).toContainText("队列深度", { timeout: 20_000 });
-  await expect(box.locator("svg.spark")).toHaveCount(1);
+  // 单体版移除「字幕服务」页：监控快照仍走 IPC，不再断言服务卡片 DOM
 });
 
 test("addEngine / putEngineKey / deleteEngine 全路径（IPC）", async ({ page }) => {
@@ -244,11 +239,11 @@ test("retryJob IPC：201 新任务 / 409 无可重试 / 404 不存在（文案�
   expect(r3.error).toBe("任务不存在（已过期）");
 });
 
-test("config IPC：getConfig 23 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
+test("config IPC：getConfig 37 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
   const g = await icall(page, "getConfig", "mock");
   expect(g.ok).toBe(true);
   const items = g.data as Array<{ path: string; value: unknown; secret?: boolean }>;
-  expect(items).toHaveLength(23);
+  expect(items).toHaveLength(37);
   const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
   expect(byPath["vad.threshold"].value).toBe(0.5);
   expect(byPath["storage.retention_days"].value).toBe(7);

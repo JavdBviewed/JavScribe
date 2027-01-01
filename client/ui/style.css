@@ -2057,3 +2057,40 @@ body.desktop #sec-logs.view-on {
   height: 100%;
 }
 body.desktop #sec-logs .logs-out { flex: 1 1 auto; min-height: 200px; max-height: none; }
+
+/* ---------- 单体版设置 · 模型供应商 ---------- */
+.model-roles { display: flex; gap: 12px; flex-wrap: wrap; }
+.model-role {
+  flex: 1 1 150px; min-width: 0;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface-2);
+}
+.model-role-k { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.model-role-v { font-size: 13px; font-weight: 700; word-break: break-all; }
+.prov-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface-2);
+}
+.prov-card + .prov-card { margin-top: 8px; }
+.prov-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prov-name { font-weight: 700; }
+.prov-actions { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+.link-btn {
+  border: none; background: none; padding: 0; cursor: pointer;
+  color: var(--accent); font: inherit; font-size: 12px;
+}
+.link-btn:hover { text-decoration: underline; }
+.link-btn:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+.prov-url { word-break: break-all; }
+.prov-status.ok, .small.ok { color: var(--ok); }
+.prov-status.err, .small.err { color: var(--err); }
+.prov-form .cfg-row input { width: 100%; max-width: 100%; }
+.prov-form .cfg-row { display: grid; grid-template-columns: 120px 1fr; gap: 10px; align-items: center; }
+.role-form { display: flex; flex-direction: column; gap: 10px; }
+.role-row { display: grid; grid-template-columns: 64px 190px 1fr; gap: 10px; align-items: center; }
+.role-name { font-size: 12px; color: var(--muted); }
+.role-row select, .role-row input {
+  width: 100%; min-width: 0; background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 6px; color: var(--fg); padding: 7px 10px; font-size: 12px;
+}

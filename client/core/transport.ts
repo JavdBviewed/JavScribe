@@ -124,6 +124,15 @@ export interface Transport {
   ): Promise<import("./types").BulkResult>;
   /** 服务监控快照（GPU/显存/调度/1h 历史）；ok=false 表示旧版服务不支持或服务不可达 */
   engineMetrics?(name: string): Promise<import("./types").MetricsResponse>;
+  /** 模型供应商列表与用途绑定（Key 打码） */
+  getProviders?(name: string): Promise<import("./types").ProvidersPayload>;
+  /** 新增/编辑供应商；api_key 留空表示保留原值 */
+  saveProvider?(name: string, provider: { id?: string; name: string; base_url: string; api_key?: string }): Promise<import("./types").ProvidersPayload>;
+  deleteProvider?(name: string, id: string): Promise<import("./types").ProvidersPayload>;
+  /** 测试供应商连接并返回模型列表 */
+  testProvider?(name: string, probe: { id?: string; name?: string; base_url?: string; api_key?: string }): Promise<import("./types").ProviderTestResult>;
+  /** 保存转写/翻译/校对用途绑定 */
+  putRoles?(name: string, roles: import("./types").RolesConfig): Promise<{ roles: import("./types").RolesConfig }>;
   /** 服务端设置项；Key 错误/版本过旧等 throw(detail 或 "HTTP <status>") */
   getConfig(name: string): Promise<ConfigItem[]>;
   /** 组件就绪自检（serve 0.2.6+）；payload.ok=false 表示 unsupported/unreachable（UI 降级展示，不 throw） */

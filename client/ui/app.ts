@@ -4,7 +4,7 @@
 
 import type { Transport } from "../core/transport";
 import { LOCAL_SUB_PATTERNS, SRT_SUFFIX, VIDEO_EXTS } from "../core/constants";
-import type { BatchRecord, BulkResult, ClientConfig, ConfigItem, Engine, EngineMetrics, JobRow, JobSummary, MetricsResponse, ReadinessPayload, ScanItem, ScanResult, ScanTaskSnapshot, ServeRelease, UpdateInfo, UploadStatus } from "../core/types";
+import type { BatchRecord, BulkResult, ClientConfig, ConfigItem, Engine, EngineMetrics, JobRow, JobSummary, MetricsResponse, ProviderInfo, ProvidersPayload, ReadinessPayload, RolesConfig, ScanItem, ScanResult, ScanTaskSnapshot, ServeRelease, UpdateInfo, UploadStatus } from "../core/types";
 import type { AudioCacheHit, JavDesktop, LocalServeState, UpdateSettings, UpdateState, WatchCandidate, WatchState } from "../core/desktop-bridge";
 import type { FolderFile, FolderVideo, PlatformAdapter, WriteBackInfo } from "../core/platform";
 import type { JavExtractAPI } from "../core/extract-types";
@@ -1284,7 +1284,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   let viewBadge: (n: number) => void = () => {};
 
   // web 壳顶部视图 tab 钩子：desktop 形态恒空操作（桌面用侧边栏）
-  let webShowView: (v: "dispatch" | "jobs" | "engines" | "ccfg" | "logs") => void = () => {};
+  let webShowView: (v: "dispatch" | "jobs" | "ccfg" | "logs") => void = () => {};
 
   // 文件夹监听「设置 → 客户端」钩子：桌面形态由 watch 块接线（与派单页监听面板同一数据源）；web 形态恒 null
   let ccWatchCtl: {
@@ -7409,20 +7409,21 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       toggle.disabled = !(st?.paths.length);
     }
   }
-
   let ccViewSeq = 0;
+  const provTestStatus = new Map<string, string>();
+  const provModels = new Map<string, string[]>();
+
   async function renderCcView(): Promise<void> {
     const body = $("cc-body");
     if (!body) return;
     const seq = ++ccViewSeq;
     body.innerHTML = '<div class="muted small">加载中…</div>';
-    // 并发设置：web = /api/client-config；desktop = IPC（userData/client-config.json 独立落盘）
+
     let cc: ClientConfig | null = null;
     let ccErr = "";
     if (t.getClientConfig) {
       try { cc = await t.getClientConfig(); } catch (e) { ccErr = (e as Error).message; }
     }
-    // 桌面专属数据源：更新设置（与更新弹窗高级区同源 settings.json）+ 文件夹监听（与派单页监听面板同源 watch.json）
     let upCfg: UpdateSettings | null = upSettings;
     let ws: WatchState | null = null;
     if (platform.kind === "desktop") {
@@ -7435,86 +7436,137 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       }
       ws = ccWatchCtl ? ccWatchCtl.state() : null;
     }
-    if (seq !== ccViewSeq) return; // 视图已切走，丢弃过期渲染
-    // 扫描规则卡取值：client config 已有 scan_* 键则直接展示；无则一次性静默预填（不落盘）
-    // —— 旧扫描面板 localStorage（用完删 key）→ 第一个可响应引擎 /config scan.* → 内置默认
-    const SCAN_KEYS = ["scan_video_exts", "scan_subtitle_patterns", "scan_recurse",
-      "scan_min_size_mb", "scan_has_sub_tokens", "scan_no_sub_tokens"] as const;
-    const hasScan = !!cc && SCAN_KEYS.some((k) => k in cc);
-    let scanVals = { exts: "", pats: "", recurse: true, min: 200, hasTok: "c", noTok: "" };
-    if (cc && hasScan) {
-      scanVals = {
-        exts: (cc.scan_video_exts || []).join(","),
-        pats: (cc.scan_subtitle_patterns || []).join(","),
-        recurse: cc.scan_recurse ?? true,
-        min: cc.scan_min_size_mb ?? 200,
-        hasTok: (cc.scan_has_sub_tokens || []).join(","),
-        noTok: (cc.scan_no_sub_tokens || []).join(","),
-      };
-    } else {
-      const rawMin = localStorage.getItem("javweb_scan_minsize");
-      localStorage.removeItem("javweb_scan_minsize");
-      const v = rawMin != null && rawMin.trim() !== "" ? Number(rawMin) : NaN;
-      scanVals.min = Number.isFinite(v) && v >= 0 ? v : 200;
-      const nc = localStorage.getItem("javweb_scan_namingc");
-      localStorage.removeItem("javweb_scan_namingc");
-      if (nc === "has_sub") { scanVals.hasTok = "c"; scanVals.noTok = ""; }
-      else if (nc === "no_sub") { scanVals.hasTok = ""; scanVals.noTok = "c"; }
-      else if (nc === "off") { scanVals.hasTok = ""; scanVals.noTok = ""; }
-      for (const e of state.engines) {
-        try {
-          const items = await t.getConfig(e.name);
-          const val = (p: string) => (items.find((x) => x.path === p) || {}).value;
-          const ve = val("scan.video_exts"), sp = val("scan.subtitle_patterns"), rc = val("scan.recurse");
-          if (Array.isArray(ve) && ve.length) scanVals.exts = ve.map(String).join(",");
-          if (Array.isArray(sp) && sp.length) scanVals.pats = sp.map(String).join(",");
-          if (typeof rc === "boolean") scanVals.recurse = rc;
-          break;
-        } catch { /* 试下一个引擎 */ }
+
+    const engines = state.engines || [];
+    const engine = engines.find((e) => e.name === "本地服务端" || e.name === "本地核心") || engines[0] || null;
+    const engineName = engine?.name || "";
+    let cfgItems: ConfigItem[] = [];
+    if (engineName) {
+      try { cfgItems = await t.getConfig(engineName); } catch { cfgItems = []; }
+    }
+    let prov: ProvidersPayload | null = null;
+    let provErr = "";
+    if (!engineName) provErr = "本地核心尚未启动，模型配置暂不可用";
+    else if (!t.getProviders) provErr = "本地核心版本不支持模型供应商";
+    else {
+      try { prov = await t.getProviders(engineName); } catch (e) { provErr = (e as Error).message; }
+    }
+    if (seq !== ccViewSeq) return;
+
+    const scanVals = {
+      exts: (cc?.scan_video_exts ?? VIDEO_EXTS).join(","),
+      pats: (cc?.scan_subtitle_patterns ?? LOCAL_SUB_PATTERNS).join(","),
+      recurse: cc?.scan_recurse ?? true,
+      min: cc?.scan_min_size_mb ?? 200,
+      hasTok: (cc?.scan_has_sub_tokens ?? ["c"]).join(","),
+      noTok: (cc?.scan_no_sub_tokens ?? []).join(","),
+    };
+
+    const pickPaths = (paths: string[]): ConfigItem[] => {
+      const set = new Set(paths);
+      return cfgItems.filter((it) => set.has(it.path));
+    };
+    const subItems = pickPaths([
+      "subtitle.output_mode", "subtitle.lang_tag", "subtitle.skip_if_exists",
+      "subtitle.overwrite", "subtitle.conflict", "subtitle.skip_embedded",
+      "subtitle.embedded_langs", "subtitle.filter_vocalisations", "subtitle.marker",
+      "translate.target_lang", "translate.style", "translate.glossary",
+      "translate.term_male", "translate.term_female",
+    ]);
+    const perfItems = pickPaths(["transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt"]);
+    const storageItems = pickPaths(["storage.retention_days", "translate.cache_enabled"]);
+
+    const cfgSections = (list: ConfigItem[]): string => {
+      if (!list.length) return '<div class="muted small">当前本地核心没有这些设置项。</div>';
+      const groups = new Map<string, ConfigItem[]>();
+      for (const it of list) {
+        const g = it.path.split(".")[0];
+        const arr = groups.get(g) || [];
+        arr.push(it);
+        groups.set(g, arr);
       }
-      if (!scanVals.exts) scanVals.exts = VIDEO_EXTS.join(",");
-      if (!scanVals.pats) scanVals.pats = LOCAL_SUB_PATTERNS.join(",");
-    }
-    // 设置页 = 客户端 / 服务端两个子 tab（10-18-javscribe-0246 A）：服务端 pane 懒渲染（首次切入才拉配置）
-    let html = `
-    <div class="cc-subtabs" role="tablist">
-      <button type="button" class="cfg-tab on" role="tab" data-cctab="client" aria-selected="true">客户端</button>
-      <button type="button" class="cfg-tab" role="tab" data-cctab="server" aria-selected="false">服务端</button>
-    </div>
-    <div class="cc-pane" data-pane="client">
-    <div class="cc-cards">`;
-    if (cc) {
-      html += `
-    <section class="cfg-sec cc-card" data-sec="ccfg-concurrency">
-      <h4 class="cfg-sec-title">并发控制<span class="cfg-sec-desc">本机（客户端部署机）资源占用 · 保存后立即生效</span></h4>
-      <div class="cfg-sec-body">
-        <div class="cfg-row ccfg-row" data-base="${cc.extract_workers}">
-          <span class="cfg-lab">音轨提取并发${helpIcon("本机（客户端部署机）同时运行 ffmpeg 提取音轨的数量。越大提取越快，但本机 CPU/IO 占用越高。封顶 1 ~ 8，保存后立即生效。")}</span>
-          <input id="ccfg-extract_workers" type="number" min="1" max="8" value="${cc.extract_workers}" spellcheck="false" autocomplete="off"></div>
-        <div class="cfg-row ccfg-row" data-base="${cc.queue_cap}">
-          <span class="cfg-lab">转译并发（服务队列上限）${helpIcon("服务端逐条串行转译。此项为「同时在途任务数上限」≈ 服务队列深度，超出的任务在本机排队等待派发。调低可保护服务端内存/磁盘与队列稳定，也缩小服务重启时丢失排队任务的风险面。封顶 1 ~ 16，保存后立即生效。")}</span>
-          <input id="ccfg-queue_cap" type="number" min="1" max="16" value="${cc.queue_cap}" spellcheck="false" autocomplete="off"></div>
-        ${platform.kind === "desktop" ? `
-        <div class="cfg-row ccfg-row" data-base="${cc.vram_free_min_gb}">
-          <span class="cfg-lab">自动均衡空闲显存阈值（GB）${helpIcon("自动均衡选机：最近一次采样空闲显存低于此值的服务，不再接收新的 auto 派发（已派发任务不受影响）。单模型实例约占 5G 显存，设低于 5 可能让服务后起实例显存不足（服务端有显存预检与 OOM 自愈兜底）；设为 0 = 不按显存过滤、纯按在途最少派发（服务被其他程序占满显存时也有派发）。0 ~ 16，默认 5，保存后立即生效。")}</span>
-          <input id="ccfg-vram_free_min_gb" type="number" min="0" max="16" step="1" value="${cc.vram_free_min_gb}" spellcheck="false" autocomplete="off"></div>` : ""}
-      </div>
-      <div class="ccfg-foot">
-        <span class="cfg-foot-note">只保存在客户端本机，不影响服务端</span>
-        <span id="ccfg-dirty" class="muted small">无改动</span>
-        <span class="cfg-foot-actions"><button type="button" id="ccfg-save" class="btn" hidden>保存客户端设置</button></span>
-      </div>
-    </section>`;
+      let h = "";
+      for (const [g, its] of groups) {
+        h += `<section class="cfg-sec" data-sec="${esc(g)}">
+          <h4 class="cfg-sec-title">${esc(GROUP_ZH[g] || g)}${GROUP_DESC[g] ? `<span class="cfg-sec-desc">${esc(GROUP_DESC[g])}</span>` : ""}</h4>
+          <div class="cfg-sec-body">${its.map(configFieldHtml).join("")}</div>
+        </section>`;
+      }
+      return h;
+    };
+    const cfgPane = (key: string, list: ConfigItem[]): string => `
+      <div data-cfg-pane="${key}">
+        ${cfgSections(list)}
+        <div class="cfg-foot">
+          <span class="cfg-foot-note">保存后对新提交的任务生效</span>
+          <span class="cfg-dirty muted small" data-dirty="${key}">无改动</span>
+          <span class="cfg-foot-actions"><button type="button" class="btn btn-primary cfg-pane-save" data-save="${key}" hidden>保存设置</button></span>
+        </div>
+      </div>`;
+
+    // ---------- 模型：当前用途 + 供应商列表 ----------
+    const roleLabel: Record<string, string> = { transcription: "转写", translation: "翻译", proofread: "校对" };
+    const providerById = new Map((prov?.providers || []).map((p) => [p.id, p]));
+    const roleCell = (role: "transcription" | "translation" | "proofread"): string => {
+      const r = prov?.roles?.[role];
+      const name = r?.provider ? (providerById.get(r.provider)?.name || r.provider) : "";
+      const value = r?.provider && r?.model
+        ? `${esc(r.model)}<span class="muted small"> · ${esc(name)}</span>`
+        : '<span class="muted">未启用</span>';
+      return `<div class="model-role"><div class="model-role-k">${roleLabel[role]}</div><div class="model-role-v">${value}</div></div>`;
+    };
+    const rolesOf = (pid: string): string[] => {
+      const out: string[] = [];
+      if (prov?.roles) {
+        for (const role of ["transcription", "translation", "proofread"] as const) {
+          if (prov.roles[role] && prov.roles[role].provider === pid) out.push(roleLabel[role]);
+        }
+      }
+      return out;
+    };
+    const modelCards = (prov?.providers || []).map((p) => {
+      const roles = rolesOf(p.id);
+      const st = provTestStatus.get(p.id) || "未测试";
+      return `<div class="prov-card" data-id="${esc(p.id)}">
+        <div class="prov-head">
+          <span class="prov-name">${esc(p.name)}</span>
+          ${roles.map((r) => `<span class="tag">${esc(r)}</span>`).join("")}
+          <span class="prov-actions">
+            <button type="button" class="link-btn" data-prov-act="test" data-id="${esc(p.id)}">测试连接</button>
+            <button type="button" class="link-btn" data-prov-act="edit" data-id="${esc(p.id)}">编辑</button>
+            <button type="button" class="link-btn" data-prov-act="del" data-id="${esc(p.id)}">删除</button>
+          </span>
+        </div>
+        <div class="prov-url mono muted small">${esc(p.base_url)}</div>
+        <div class="prov-status muted small" data-prov-status="${esc(p.id)}">${esc(st)}</div>
+      </div>`;
+    }).join("");
+    let modelHtml = "";
+    if (provErr) {
+      modelHtml = `<div class="set-note err"><div class="set-note-title">模型配置不可用</div>${esc(provErr)}</div>`;
+    } else if (prov) {
+      modelHtml = `
+      <section class="cfg-sec cc-card" data-sec="model-roles">
+        <h4 class="cfg-sec-title">当前方案<span class="cfg-sec-desc">转写、翻译和校对各自使用的模型</span>
+          <button type="button" class="btn" id="model-roles-edit">编辑用途</button></h4>
+        <div class="cfg-sec-body"><div class="model-roles">${roleCell("transcription")}${roleCell("translation")}${roleCell("proofread")}</div></div>
+      </section>
+      <section class="cfg-sec cc-card" data-sec="model-providers">
+        <h4 class="cfg-sec-title">模型供应商<span class="cfg-sec-desc">任何 OpenAI 兼容接口都可以接进来</span>
+          <button type="button" class="btn btn-primary" id="model-provider-add">＋ 添加供应商</button></h4>
+        <div class="cfg-sec-body">
+          ${modelCards || '<div class="muted small">还没有模型供应商，点击右上角添加。</div>'}
+        </div>
+      </section>
+      <p class="muted small">接口地址、Key 和模型名只保存在本机；模型由你配置的兼容服务实际运行。</p>`;
     } else {
-      html += `
-    <section class="cfg-sec cc-card" data-sec="ccfg-concurrency">
-      <h4 class="cfg-sec-title">并发控制<span class="cfg-sec-desc">本机（客户端部署机）资源占用 · 保存后立即生效</span></h4>
-      <div class="set-note err"><div class="set-note-title">无法读取客户端并发设置</div>${esc(ccErr || "接口不可用")}</div>
-    </section>`;
+      modelHtml = '<div class="muted small">正在加载模型配置…</div>';
     }
-    html += `
+
+    // ---------- 文件与监听 ----------
+    let filesHtml = `
     <section class="cfg-sec cc-card" data-sec="ccfg-scan">
-      <h4 class="cfg-sec-title">扫描规则<span class="cfg-sec-desc">本机目录扫描（${platform.kind === "desktop" ? "本机" : "工作台部署机"}）文件判定 · 对之后的扫描生效</span></h4>
+      <h4 class="cfg-sec-title">扫描规则<span class="cfg-sec-desc">本机目录扫描的文件判定 · 对之后的扫描生效</span></h4>
       <div class="cfg-sec-body">
         <div class="cfg-row ccfg-row" data-base="${esc(scanVals.exts)}">
           <span class="cfg-lab">视频扩展名${helpIcon("参与本机目录扫描的扩展名（无点、逗号分隔）。默认 " + VIDEO_EXTS.join(",") + "。")}</span>
@@ -7528,38 +7580,22 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           <span class="cfg-lab">忽略小于（MB）${helpIcon("低于该大小的文件仍会列出但不默认选中（可显式勾选提交）。0 = 不按大小过滤。默认 200。")}</span>
           <input id="cc-scan-minsize" type="number" min="0" step="10" value="${scanVals.min}" spellcheck="false" autocomplete="off"></div>
         <div class="cfg-row ccfg-row" data-base="${esc(scanVals.hasTok)}">
-          <span class="cfg-lab">疑似已压字幕标记${helpIcon("文件名 token（按 - _ . 空格等分隔）整词命中即视为已压字幕版（已内含字幕），命中才默认不选。逗号分隔，如 c、chs；大小写不敏感。默认 c。空 = 不识别。")}</span>
+          <span class="cfg-lab">疑似已压字幕标记${helpIcon("文件名 token（按 - _ . 空格等分隔）整词命中即视为已压字幕版，命中才默认不选。逗号分隔，如 c、chs；大小写不敏感。默认 c。空 = 不识别。")}</span>
           <input id="cc-scan-has-tokens" class="mono" type="text" placeholder="空 = 不识别" value="${esc(scanVals.hasTok)}" spellcheck="false" autocomplete="off"></div>
         <div class="cfg-row ccfg-row" data-base="${esc(scanVals.noTok)}">
           <span class="cfg-lab">疑似无字幕标记${helpIcon("文件名 token 整词命中即显示「无字幕（名）」信息标（只提示、不拦截）。逗号分隔，如 c；大小写不敏感。空 = 不识别。")}</span>
           <input id="cc-scan-no-tokens" class="mono" type="text" placeholder="空 = 不识别" value="${esc(scanVals.noTok)}" spellcheck="false" autocomplete="off"></div>
       </div>
       <div class="ccfg-foot">
-        <span class="cfg-foot-note">只保存在客户端本机；双列表同时命中时无字幕优先</span>
+        <span class="cfg-foot-note">只保存在本机；双列表同时命中时无字幕优先</span>
         <span id="cc-scan-dirty" class="muted small">无改动</span>
         <span class="cfg-foot-actions"><button type="button" id="cc-scan-save" class="btn" hidden>保存扫描规则</button></span>
       </div>
     </section>`;
     if (platform.kind === "desktop") {
-      html += `
-    <section class="cfg-sec cc-card" data-sec="ccfg-desktop-update">
-      <h4 class="cfg-sec-title">桌面端更新<span class="cc-only-badge">仅桌面</span><span class="cfg-sec-desc">与「检查更新」弹窗高级区同源（settings.json）</span></h4>
-      <div class="cfg-sec-body">
-        <div class="cfg-row ccfg-row" data-base="${upCfg && upCfg.enabled ? "1" : "0"}">
-        <label class="chk-row"><input type="checkbox" id="cc-up-enabled"${upCfg && upCfg.enabled ? " checked" : ""}><span>启动时自动检查更新</span></label></div>
-        <div class="cfg-row ccfg-row" data-base="${esc(upCfg?.mirror || "")}"><span class="cfg-lab">自定义加速地址（URL 前缀，如 https://gh-proxy.example.com/；与内置 3 渠道自动择优，谁快用谁）</span>
-        <input id="cc-up-mirror" class="mono" type="text" placeholder="留空仅用内置 3 渠道" value="${esc(upCfg?.mirror || "")}"></div>
-        <div class="cfg-row ccfg-row" data-base="${esc(upCfg?.proxy || "")}"><span class="cfg-lab">更新代理（socks5://127.0.0.1:10808 或 http://127.0.0.1:7890；留空直连）</span>
-        <input id="cc-up-proxy" class="mono" type="text" placeholder="留空直连 GitHub" value="${esc(upCfg?.proxy || "")}"></div>
-      </div>
-      <div class="ccfg-foot">
-        <span class="cfg-foot-note">保存后立即生效（代理下次检查/下载即走新代理）</span>
-        <span id="cc-up-dirty" class="muted small">无改动</span>
-        <span class="cfg-foot-actions"><button type="button" id="cc-up-save" class="btn">保存更新设置</button></span>
-      </div>
-    </section>
+      filesHtml += `
     <section class="cfg-sec cc-card" data-sec="ccfg-desktop-watch">
-      <h4 class="cfg-sec-title">文件夹监听<span class="cc-only-badge">仅桌面</span><span class="cfg-sec-desc">目录新视频自动排队生成字幕（支持多目录，与「生成字幕」页监听面板同源）</span></h4>
+      <h4 class="cfg-sec-title">文件夹监听<span class="cc-only-badge">仅桌面</span><span class="cfg-sec-desc">目录新视频自动排队生成字幕（支持多目录）</span></h4>
       <div class="cfg-sec-body">
         <div class="cfg-row"><span class="cfg-lab">监听目录</span>
         <div class="watch-rows" id="cc-watch-rows"></div></div>
@@ -7574,112 +7610,378 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         <span class="cfg-foot-note" id="cc-watch-status">${esc(ccWatchStatusText(ws))}</span>
         <span class="cfg-foot-actions"><button type="button" class="btn" id="cc-watch-toggle"${ws && ws.paths.length ? "" : " disabled"}>${ws && ws.enabled ? "停止监听" : "开始监听"}</button></span>
       </div>
-    </section>
-    `;
+    </section>`;
     }
-    html += "</div>"; // cc-cards
-    html += `
-    </div>
-    <div class="cc-pane" data-pane="server" hidden>
-      <div class="srv-bar">
-        <span class="srv-bar-label">服务端</span>
-        <select id="srv-sel">
-          <option value="__all__">* 所有服务（通用设置）</option>
-          ${state.engines.map((e) => `<option value="${esc(e.name)}">${esc(e.name)}（${e.online ? "在线" : "离线"} · v${esc(e.version || "—")}）</option>`).join("")}
-        </select>
-      </div>
-      <div class="srv-note muted small" id="srv-note"></div>
-      <div id="srv-body"><div class="muted small">（服务端设置懒加载：首次切入本 tab 时拉取）</div></div>
-    </div>`;
-    body.innerHTML = html;
-    // 设置子 tab 切换：pane 显隐；服务端首次切入才懒渲染（避免无谓 getConfig）
-    const ccSubTabs = Array.from(body.querySelectorAll<HTMLButtonElement>(".cc-subtabs .cfg-tab"));
-    const ccPaneEls = Array.from(body.querySelectorAll<HTMLElement>(".cc-pane"));
-    let srvRendered = false;
-    for (const tb of ccSubTabs) {
-      tb.onclick = () => {
-        const isClient = (tb.dataset.cctab || "") === "client";
-        for (const x of ccSubTabs) {
-          x.classList.toggle("on", x === tb);
-          x.setAttribute("aria-selected", x === tb ? "true" : "false");
-        }
-        for (const p of ccPaneEls) p.hidden = (p.dataset.pane || "client") !== (isClient ? "client" : "server");
-        if (!isClient && !srvRendered) {
-          srvRendered = true;
-          const sel = $("srv-sel") as HTMLSelectElement | null;
-          if (sel) renderSrv(sel.value);
-        }
-      };
-    }
-    const srvSel = $("srv-sel") as HTMLSelectElement | null;
-    if (srvSel) {
-      // 0.2.49 P6：切服务 = 整表单重渲染 —— 有未保存改动先确认；取消则回退下拉（与表单保持一致）
-      srvSel.dataset.cur = srvSel.value;
-      srvSel.onchange = () => {
-        const sb = $("srv-body");
-        if (sb?.querySelector(".cfg-row.dirty")
-          && !window.confirm("当前服务设置未保存，切换将丢弃。继续？")) {
-          srvSel.value = srvSel.dataset.cur || srvSel.value;
-          return;
-        }
-        srvSel.dataset.cur = srvSel.value;
-        renderSrv(srvSel.value);
-      };
-    }
-    // 并发卡：改动追踪 + 独立保存（原弹窗卡片语义原样迁移）
+
+    // ---------- 任务与性能 ----------
+    let perfHtml = "";
     if (cc) {
-      const rows = Array.from(body.querySelectorAll<HTMLElement>(".cc-card[data-sec=ccfg-concurrency] .ccfg-row"));
-      const ccDirty = (): void => {
+      perfHtml += `
+    <section class="cfg-sec cc-card" data-sec="ccfg-concurrency">
+      <h4 class="cfg-sec-title">本机任务<span class="cfg-sec-desc">本机资源占用 · 保存后立即生效</span></h4>
+      <div class="cfg-sec-body">
+        <div class="cfg-row ccfg-row" data-base="${cc.extract_workers}">
+          <span class="cfg-lab">音轨提取并发${helpIcon("本机同时运行 ffmpeg 提取音轨的数量。越大提取越快，但本机 CPU/IO 占用越高。1 ~ 8，保存后立即生效。")}</span>
+          <input id="ccfg-extract_workers" type="number" min="1" max="8" value="${cc.extract_workers}" spellcheck="false" autocomplete="off"></div>
+        <div class="cfg-row ccfg-row" data-base="${cc.queue_cap}">
+          <span class="cfg-lab">同时处理任务数${helpIcon("同一时间最多几个任务在跑（1 ~ 16），其余在本机排队。")}</span>
+          <input id="ccfg-queue_cap" type="number" min="1" max="16" value="${cc.queue_cap}" spellcheck="false" autocomplete="off"></div>
+      </div>
+      <div class="ccfg-foot">
+        <span class="cfg-foot-note">只保存在本机，立即生效</span>
+        <span id="ccfg-dirty" class="muted small">无改动</span>
+        <span class="cfg-foot-actions"><button type="button" id="ccfg-save" class="btn" hidden>保存本机设置</button></span>
+      </div>
+    </section>`;
+    } else {
+      perfHtml += `
+    <section class="cfg-sec cc-card" data-sec="ccfg-concurrency">
+      <h4 class="cfg-sec-title">本机任务<span class="cfg-sec-desc">本机资源占用 · 保存后立即生效</span></h4>
+      <div class="set-note err"><div class="set-note-title">无法读取本机设置</div>${esc(ccErr || "接口不可用")}</div>
+    </section>`;
+    }
+    perfHtml += cfgPane("perf", perfItems);
+
+    // ---------- 更新与日志 ----------
+    let updateHtml = "";
+    if (platform.kind === "desktop") {
+      updateHtml += `
+    <section class="cfg-sec cc-card" data-sec="ccfg-desktop-update">
+      <h4 class="cfg-sec-title">应用更新<span class="cfg-sec-desc">桌面壳的自动更新与代理</span></h4>
+      <div class="cfg-sec-body">
+        <div class="cfg-row ccfg-row" data-base="${upCfg && upCfg.enabled ? "1" : "0"}">
+          <label class="chk-row"><input type="checkbox" id="cc-up-enabled"${upCfg && upCfg.enabled ? " checked" : ""}><span>启动时自动检查更新</span></label></div>
+        <div class="cfg-row ccfg-row" data-base="${esc(upCfg?.mirror || "")}"><span class="cfg-lab">更新加速地址（URL 前缀）</span>
+        <input id="cc-up-mirror" class="mono" type="text" placeholder="留空 = 使用内置渠道" value="${esc(upCfg?.mirror || "")}"></div>
+        <div class="cfg-row ccfg-row" data-base="${esc(upCfg?.proxy || "")}"><span class="cfg-lab">更新代理</span>
+        <input id="cc-up-proxy" class="mono" type="text" placeholder="http://127.0.0.1:7890" value="${esc(upCfg?.proxy || "")}"></div>
+      </div>
+      <div class="ccfg-foot">
+        <span class="cfg-foot-note">保存后立即生效（代理对下次检查/下载生效）</span>
+        <span id="cc-up-dirty" class="muted small">无改动</span>
+        <span class="cfg-foot-actions"><button type="button" id="cc-up-save" class="btn">保存更新设置</button></span>
+      </div>
+    </section>`;
+    }
+    updateHtml += `
+    <section class="cfg-sec cc-card" data-sec="ccfg-logs">
+      <h4 class="cfg-sec-title">日志与版本</h4>
+      <div class="cfg-sec-body">
+        <div class="cfg-row">
+          <span class="cfg-lab">日志</span>
+          <span class="muted small">本地进程与核心日志，保留最近 7 天</span>
+          <span class="cfg-foot-actions"><button type="button" class="btn" id="cc-open-logs">打开日志</button></span>
+        </div>
+        <div class="cfg-row">
+          <span class="cfg-lab">版本</span>
+          <span class="muted small">JavScribe ${esc(engine?.version || "0.4.0")}（桌面端 + 本地核心）</span>
+          <span class="cfg-foot-actions"><button type="button" class="btn" id="cc-check-update">检查更新</button></span>
+        </div>
+      </div>
+    </section>`;
+
+    const tabs: Array<[string, string]> = [
+      ["model", "模型"], ["subtitle", "字幕与翻译"], ["files", "文件与监听"],
+      ["perf", "任务与性能"], ["storage", "存储与清理"], ["update", "更新与日志"],
+    ];
+    let html = `<div class="cc-subtabs" role="tablist">${tabs.map(([k, label]) =>
+      `<button type="button" class="cfg-tab${k === "model" ? " on" : ""}" role="tab" data-cctab="${k}" aria-selected="${k === "model" ? "true" : "false"}">${esc(label)}</button>`).join("")}</div>`;
+    html += `<div class="cc-pane" data-pane="model">${modelHtml}</div>`;
+    html += `<div class="cc-pane" data-pane="subtitle" hidden>${cfgPane("subtitle", subItems)}</div>`;
+    html += `<div class="cc-pane" data-pane="files" hidden>${filesHtml}</div>`;
+    html += `<div class="cc-pane" data-pane="perf" hidden>${perfHtml}</div>`;
+    html += `<div class="cc-pane" data-pane="storage" hidden>${cfgPane("storage", storageItems)}</div>`;
+    html += `<div class="cc-pane" data-pane="update" hidden>${updateHtml}</div>`;
+    body.innerHTML = html;
+
+    // 子页签切换
+    const tabEls = Array.from(body.querySelectorAll<HTMLButtonElement>(".cc-subtabs .cfg-tab"));
+    const paneEls = Array.from(body.querySelectorAll<HTMLElement>(".cc-pane"));
+    const showTab = (key: string): void => {
+      for (const b of tabEls) {
+        const on = b.dataset.cctab === key;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      }
+      for (const p of paneEls) p.hidden = p.dataset.pane !== key;
+      try { localStorage.setItem("javweb_cc_tab", key); } catch { /* 忽略 */ }
+    };
+    for (const b of tabEls) b.onclick = () => showTab(b.dataset.cctab || "model");
+    let initialTab = "model";
+    try {
+      const saved = localStorage.getItem("javweb_cc_tab");
+      if (saved && tabEls.some((b) => b.dataset.cctab === saved)) initialTab = saved;
+    } catch { /* 忽略 */ }
+    showTab(initialTab);
+
+    // ---------- 配置表单（字幕与翻译 / 任务与性能 / 存储与清理） ----------
+    const bindCfgPane = (key: string, list: ConfigItem[]): void => {
+      const root = body.querySelector<HTMLElement>(`[data-cfg-pane="${key}"]`);
+      if (!root || !list.length) return;
+      const rows = Array.from(root.querySelectorAll<HTMLElement>(".cfg-row"));
+      const ctlVal = (ctl: HTMLInputElement | HTMLSelectElement): string =>
+        ctl instanceof HTMLInputElement && ctl.type === "checkbox" ? JSON.stringify(ctl.checked) : JSON.stringify(ctl.value);
+      const dirty = (): void => {
         let n = 0;
         for (const row of rows) {
-          const ctl = row.querySelector("input") as HTMLInputElement;
-          const changed = ctl.value !== (row.dataset.base ?? "");
+          const ctl = row.querySelector<HTMLInputElement | HTMLSelectElement>("input, select");
+          if (!ctl) continue;
+          const changed = ctlVal(ctl) !== (row.dataset.base ?? "");
           row.classList.toggle("dirty", changed);
           if (changed) n++;
         }
-        const d = $("ccfg-dirty");
+        const d = root.querySelector<HTMLElement>(`[data-dirty="${key}"]`);
         if (d) { d.textContent = n ? `有 ${n} 项未保存` : "无改动"; d.classList.toggle("dirty-n", n > 0); }
-        const b = $("ccfg-save");
-        if (b) b.hidden = n === 0;
+        const btn = root.querySelector<HTMLButtonElement>("button.cfg-pane-save");
+        if (btn) btn.hidden = n === 0;
       };
       for (const row of rows) {
-        const ctl = row.querySelector("input") as HTMLInputElement;
-        ctl.addEventListener("input", ccDirty);
-        ctl.addEventListener("change", ccDirty);
+        for (const ctl of Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"))) {
+          ctl.addEventListener("input", dirty);
+          ctl.addEventListener("change", dirty);
+        }
       }
-      const saveBtn = $("ccfg-save") as HTMLButtonElement | null;
+      const saveBtn = root.querySelector<HTMLButtonElement>("button.cfg-pane-save");
       if (saveBtn) saveBtn.onclick = async () => {
-        const ew = parseInt(($("ccfg-extract_workers") as HTMLInputElement).value, 10);
-        const qc = parseInt(($("ccfg-queue_cap") as HTMLInputElement).value, 10);
-        const vfEl = $("ccfg-vram_free_min_gb") as HTMLInputElement | null;
-        const vf = vfEl ? parseInt(vfEl.value, 10) : null;
-        if (isNaN(ew) || ew < 1 || ew > 8) { toast("音轨提取并发需在 1 ~ 8 之间", "err"); return; }
-        if (isNaN(qc) || qc < 1 || qc > 16) { toast("转译并发需在 1 ~ 16 之间", "err"); return; }
-        if (vfEl && (isNaN(vf as number) || (vf as number) < 0 || (vf as number) > 16)) { toast("自动均衡空闲显存阈值需在 0 ~ 16 之间", "err"); return; }
+        const values: Record<string, unknown> = {};
+        for (const it of list) {
+          const f = document.getElementById("cfg-" + it.path.replace(/\./g, "-")) as HTMLInputElement | null;
+          if (!f) continue;
+          if (it.type === "bool") values[it.path] = f.checked;
+          else if (it.type === "int") {
+            if (f.value.trim() === "") continue;
+            const v = parseInt(f.value, 10);
+            if (isNaN(v) || v < 1) { toast(`${it.label} 需要正整数`, "err"); return; }
+            values[it.path] = v;
+          } else if (it.type === "float") {
+            if (f.value.trim() === "") continue;
+            const v = parseFloat(f.value);
+            if (isNaN(v) || v < 0.01 || v > 0.99) { toast(`${it.label} 需在 0.01 ~ 0.99 之间`, "err"); return; }
+            values[it.path] = v;
+          } else if (it.type === "secret") {
+            if (f.value === "") continue;
+            values[it.path] = f.value;
+          } else if (it.type === "enum") {
+            const cur = it.value == null ? "" : String(it.value);
+            if (f.value === "" || f.value === cur) continue;
+            values[it.path] = f.value;
+          } else {
+            values[it.path] = f.value;
+          }
+        }
+        if (!Object.keys(values).length) { toast("没有需要保存的改动", "ok"); return; }
+        if (!engineName) { toast("本地核心未启动", "err"); return; }
         try {
-          const payload: Record<string, unknown> = { extract_workers: ew, queue_cap: qc };
-          if (vf !== null) payload.vram_free_min_gb = vf;
-          await t.putClientConfig!(payload as unknown as import("../core/types").ClientConfig);
-          // S4：保存成功才应用本端内存（R2：保存失败不落内存，下轮 refresh 读回自愈）
-          state.ccfg = normalizeClientConfig({
-            ...(state.ccfg || {}), extract_workers: ew, queue_cap: qc,
-            ...(vf !== null ? { vram_free_min_gb: vf } : {}),
+          await t.putConfig(engineName, values);
+          toast("设置已保存（对新提交的任务生效）", "ok");
+          await refresh();
+          void renderCcView();
+        } catch (e) { toast((e as Error).message, "err"); }
+      };
+    };
+    bindCfgPane("subtitle", subItems);
+    bindCfgPane("perf", perfItems);
+    bindCfgPane("storage", storageItems);
+
+    // ---------- 模型页交互 ----------
+    const openProviderModal = (p: ProviderInfo | null): void => {
+      showModal(p ? "编辑供应商" : "添加供应商");
+      $("modal-body").innerHTML = `
+        <div class="prov-form">
+          <div class="cfg-row"><span class="cfg-lab">名称</span><input id="prov-name" type="text" maxlength="60" placeholder="例如 家庭中转站" value="${esc(p?.name || "")}" spellcheck="false" autocomplete="off"></div>
+          <div class="cfg-row"><span class="cfg-lab">接口地址（Base URL）</span><input id="prov-url" class="mono" type="text" placeholder="https://relay.example.com/v1" value="${esc(p?.base_url || "")}" spellcheck="false" autocomplete="off"></div>
+          <div class="cfg-row"><span class="cfg-lab">API Key</span><input id="prov-key" class="mono" type="password" placeholder="${p?.has_key ? "已设置，留空保持不变" : "该接口不需要可留空"}" autocomplete="off"></div>
+          <div id="prov-test-result" class="small muted"></div>
+        </div>
+        <div class="cfg-foot">
+          <span class="cfg-foot-note">地址和 Key 只保存在本机</span>
+          <span class="cfg-foot-actions">
+            <button type="button" id="prov-test-btn" class="btn">测试连接</button>
+            <button type="button" id="prov-cancel" class="btn">取消</button>
+            <button type="button" id="prov-save" class="btn btn-primary">保存</button>
+          </span>
+        </div>`;
+      const nameEl = $("prov-name") as HTMLInputElement;
+      const urlEl = $("prov-url") as HTMLInputElement;
+      const keyEl = $("prov-key") as HTMLInputElement;
+      const resultEl = $("prov-test-result") as HTMLElement;
+      const testBtn = $("prov-test-btn") as HTMLButtonElement;
+      testBtn.onclick = async () => {
+        if (!engineName || !t.testProvider) { resultEl.textContent = "本地核心不可用"; return; }
+        resultEl.textContent = "正在连接…";
+        resultEl.className = "small muted";
+        testBtn.disabled = true;
+        try {
+          const r = await t.testProvider(engineName, {
+            id: p?.id, name: nameEl.value.trim(), base_url: urlEl.value.trim(), api_key: keyEl.value.trim(),
           });
-          jav()?.wakeExtract?.(); // 提取并发变更 → 释放池等待者
-          pumpDispatch();         // 在途封顶/显存阈值变更 → 立即重判排队项
-          toast("客户端设置已保存（立即生效，无需重启）", "ok");
-          for (const row of rows) row.dataset.base = (row.querySelector("input") as HTMLInputElement).value;
-          ccDirty();
+          if (r.ok) {
+            const models = r.models || [];
+            if (p?.id) provModels.set(p.id, models);
+            resultEl.textContent = `连接正常 · ${r.latency_ms ?? "—"} 毫秒 · ${models.length} 个模型${models.length ? "：" + models.slice(0, 4).join("、") + (models.length > 4 ? " …" : "") : ""}`;
+            resultEl.className = "small ok";
+          } else {
+            resultEl.textContent = r.error || "连接失败";
+            resultEl.className = "small err";
+          }
         } catch (e) {
-          toast((e as Error).message, "err");
+          resultEl.textContent = (e as Error).message;
+          resultEl.className = "small err";
+        } finally {
+          testBtn.disabled = false;
         }
       };
+      ($("prov-cancel") as HTMLButtonElement).onclick = () => hideModal();
+      ($("prov-save") as HTMLButtonElement).onclick = async () => {
+        const nm = nameEl.value.trim();
+        const url = urlEl.value.trim();
+        if (!nm) { toast("请填写供应商名称", "err"); return; }
+        if (!/^https?:\/\//.test(url)) { toast("接口地址需要以 http:// 或 https:// 开头", "err"); return; }
+        if (!engineName || !t.saveProvider) { toast("本地核心不可用", "err"); return; }
+        try {
+          await t.saveProvider(engineName, { id: p?.id, name: nm, base_url: url, api_key: keyEl.value.trim() });
+          if (p) provTestStatus.set(p.id, "未测试");
+          hideModal();
+          toast("供应商已保存", "ok");
+          await refresh();
+          void renderCcView();
+        } catch (e) { toast((e as Error).message, "err"); }
+      };
+    };
+
+    const openRolesModal = (): void => {
+      if (!prov) return;
+      showModal("编辑用途");
+      const options = (sel: string): string => `<option value="">未选择</option>` +
+        prov.providers.map((p) => `<option value="${esc(p.id)}"${p.id === sel ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+      const roleRow = (role: "transcription" | "translation" | "proofread", label: string, optional: boolean): string => {
+        const cur = prov.roles[role] || { provider: "", model: "" };
+        return `<div class="role-row" data-role="${role}">
+          <div class="role-name">${label}${optional ? ' <span class="muted small">可选</span>' : ""}</div>
+          <select id="role-provider-${role}">${options(cur.provider)}</select>
+          <input id="role-model-${role}" list="role-models-${role}" placeholder="模型名" value="${esc(cur.model)}" spellcheck="false" autocomplete="off">
+          <datalist id="role-models-${role}"></datalist>
+        </div>`;
+      };
+      $("modal-body").innerHTML = `
+        <div class="role-form">
+          ${roleRow("transcription", "转写", false)}
+          ${roleRow("translation", "翻译", false)}
+          ${roleRow("proofread", "校对", true)}
+        </div>
+        <p class="muted small">为每个用途选择供应商并填写模型名；校对留空表示不做第二遍。</p>
+        <div class="cfg-foot">
+          <span class="cfg-foot-note">模型列表来自供应商的 /v1/models</span>
+          <span class="cfg-foot-actions">
+            <button type="button" class="btn" id="roles-cancel">取消</button>
+            <button type="button" class="btn btn-primary" id="roles-save">保存</button>
+          </span>
+        </div>`;
+      const loadModels = async (role: string): Promise<void> => {
+        const ps = document.getElementById(`role-provider-${role}`) as HTMLSelectElement | null;
+        const dl = document.getElementById(`role-models-${role}`) as HTMLDataListElement | null;
+        if (!ps || !dl) return;
+        const pid = ps.value;
+        if (!pid) { dl.innerHTML = ""; return; }
+        let models = provModels.get(pid);
+        if (!models && engineName && t.testProvider) {
+          try {
+            const r = await t.testProvider(engineName, { id: pid });
+            if (r.ok && r.models) { models = r.models; provModels.set(pid, models); }
+          } catch { /* 忽略 */ }
+        }
+        dl.innerHTML = (models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
+      };
+      for (const role of ["transcription", "translation", "proofread"]) {
+        const ps = document.getElementById(`role-provider-${role}`) as HTMLSelectElement | null;
+        if (ps) ps.onchange = () => {
+          const m = document.getElementById(`role-model-${role}`) as HTMLInputElement | null;
+          if (m) m.value = "";
+          void loadModels(role);
+        };
+        void loadModels(role);
+      }
+      ($("roles-cancel") as HTMLButtonElement).onclick = () => hideModal();
+      ($("roles-save") as HTMLButtonElement).onclick = async () => {
+        if (!engineName || !t.putRoles) { toast("本地核心不可用", "err"); return; }
+        const roles: RolesConfig = {
+          transcription: { provider: "", model: "" },
+          translation: { provider: "", model: "" },
+          proofread: { provider: "", model: "" },
+        };
+        for (const role of ["transcription", "translation", "proofread"] as const) {
+          const pSel = document.getElementById(`role-provider-${role}`) as HTMLSelectElement | null;
+          const mInp = document.getElementById(`role-model-${role}`) as HTMLInputElement | null;
+          roles[role] = { provider: pSel?.value || "", model: (mInp?.value || "").trim() };
+        }
+        try {
+          await t.putRoles(engineName, roles);
+          hideModal();
+          toast("用途已保存", "ok");
+          void renderCcView();
+        } catch (e) { toast((e as Error).message, "err"); }
+      };
+    };
+
+    if (prov) {
+      const addBtn = body.querySelector<HTMLButtonElement>("#model-provider-add");
+      if (addBtn) addBtn.onclick = () => openProviderModal(null);
+      const rolesBtn = body.querySelector<HTMLButtonElement>("#model-roles-edit");
+      if (rolesBtn) rolesBtn.onclick = () => openRolesModal();
+      const pane = body.querySelector<HTMLElement>('[data-pane="model"]');
+      if (pane) {
+        pane.addEventListener("click", async (ev) => {
+          const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("button[data-prov-act]");
+          if (!btn) return;
+          const act = btn.dataset.provAct;
+          const id = btn.dataset.id || "";
+          const p = prov.providers.find((x) => x.id === id);
+          if (!p) return;
+          if (act === "edit") { openProviderModal(p); return; }
+          if (act === "del") {
+            if (!window.confirm(`删除供应商「${p.name}」？已分配的用途会被清空。`)) return;
+            if (!engineName || !t.deleteProvider) return;
+            try {
+              await t.deleteProvider(engineName, id);
+              provTestStatus.delete(id);
+              provModels.delete(id);
+              toast("供应商已删除", "ok");
+              void renderCcView();
+            } catch (e) { toast((e as Error).message, "err"); }
+            return;
+          }
+          if (act === "test") {
+            if (!engineName || !t.testProvider) return;
+            const stEl = body.querySelector<HTMLElement>(`[data-prov-status="${id}"]`);
+            if (stEl) { stEl.textContent = "正在连接…"; stEl.className = "prov-status small muted"; }
+            btn.disabled = true;
+            try {
+              const r = await t.testProvider(engineName, { id });
+              const msg = r.ok
+                ? `连接正常 · ${r.latency_ms ?? "—"} 毫秒 · ${(r.models || []).length} 个模型`
+                : (r.error || "连接失败");
+              if (r.ok) provModels.set(id, r.models || []);
+              provTestStatus.set(id, msg);
+              if (stEl) {
+                stEl.textContent = msg;
+                stEl.className = "prov-status small " + (r.ok ? "ok" : "err");
+              }
+            } catch (e) {
+              const msg = (e as Error).message;
+              if (stEl) { stEl.textContent = msg; stEl.className = "prov-status small err"; }
+            } finally {
+              btn.disabled = false;
+            }
+          }
+        });
+      }
     }
-    // 扫描规则卡：独立 dirty 追踪 + 独立保存（只发 6 个 scan_* 键；两端后端均为部分合并）
+
+    // ---------- 文件与监听：扫描规则 + 监听目录 ----------
     const scanRows = Array.from(body.querySelectorAll<HTMLElement>(".cc-card[data-sec=ccfg-scan] .ccfg-row"));
     if (scanRows.length) {
-      const sCtl = (id: string) => $(id) as HTMLInputElement;
-      const sRowVal = (row: HTMLElement) => {
+      const sCtl = (id: string) => document.getElementById(id) as HTMLInputElement;
+      const sRowVal = (row: HTMLElement): string => {
         const ctl = row.querySelector("input") as HTMLInputElement;
         return ctl.type === "checkbox" ? (ctl.checked ? "1" : "0") : ctl.value;
       };
@@ -7704,7 +8006,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       if (scanSave) scanSave.onclick = async () => {
         const min = Number(sCtl("cc-scan-minsize").value);
         if (!Number.isFinite(min) || min < 0) { toast("忽略小于需要 >=0 的有限数字", "err"); return; }
-        const norm = (s: string) => s.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const norm = (s: string): string[] => s.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
         const payload = {
           scan_video_exts: norm(sCtl("cc-scan-exts").value),
           scan_subtitle_patterns: norm(sCtl("cc-scan-pats").value),
@@ -7715,22 +8017,112 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         };
         try {
           await t.putClientConfig!(payload as ClientConfig);
-          // 保存成功才落本端内存（scan_* 由 normalizeClientConfig type-guard 透传）
           state.ccfg = normalizeClientConfig({ ...(state.ccfg || {}), ...payload });
           toast("扫描规则已保存（对之后的扫描生效）", "ok");
           for (const row of scanRows) row.dataset.base = sRowVal(row);
           ccScanDirty();
-        } catch (e) {
-          toast((e as Error).message, "err");
-        }
+        } catch (e) { toast((e as Error).message, "err"); }
       };
     }
-    // 桌面专属：更新设置（与更新弹窗高级区同数据源，保存后同步侧边栏「自动更新」勾选）
+    if (platform.kind === "desktop") {
+      const wAdd = $("cc-watch-add") as HTMLButtonElement | null;
+      if (wAdd) {
+        const ctl = ccWatchCtl;
+        if (ctl) {
+          const ccWatchAddFlow = async (): Promise<void> => {
+            const inp = $("cc-watch-add-input") as HTMLInputElement | null;
+            const p = inp?.value.trim() || "";
+            if (!p) return;
+            const st = ctl.state();
+            const cur = st?.paths ?? [];
+            if (cur.includes(p)) { toast("该目录已在监听中", "err"); return; }
+            const r = await ctl.set([...cur, p], st?.enabled ?? false);
+            if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
+            if (inp) inp.value = "";
+            ccWatchRenderBits(ctl.state());
+          };
+          wAdd.onclick = () => { void ccWatchAddFlow(); };
+          const ccInp = $("cc-watch-add-input") as HTMLInputElement | null;
+          if (ccInp) ccInp.addEventListener("keydown", (e) => { if (e.key === "Enter") void ccWatchAddFlow(); });
+          const ccPick = $("cc-watch-add-pick");
+          if (ccPick) {
+            ccPick.onclick = async () => {
+              const p = await ctl.pickDir();
+              if (p) {
+                const inp = $("cc-watch-add-input") as HTMLInputElement | null;
+                if (inp) { inp.value = p; void ccWatchAddFlow(); }
+              }
+            };
+          }
+          const wToggle = $("cc-watch-toggle") as HTMLButtonElement;
+          wToggle.onclick = async () => {
+            const st = ctl.state();
+            const r = await ctl.set(st?.paths ?? [], !st?.enabled);
+            if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
+            ccWatchRenderBits(ctl.state());
+          };
+          const ccRows = $("cc-watch-rows");
+          if (ccRows) {
+            ccRows.addEventListener("click", async (e) => {
+              const t2 = (e.target as HTMLElement).closest<HTMLButtonElement>("button.watch-row-del");
+              const p = t2?.dataset.cwp;
+              if (!p) return;
+              const st = ctl.state();
+              const paths = (st?.paths ?? []).filter((x) => x !== p);
+              const r = await ctl.set(paths, (st?.enabled ?? false) && paths.length > 0);
+              if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
+              ccWatchRenderBits(ctl.state());
+            });
+          }
+          ccWatchRenderBits(ctl.state());
+        }
+      }
+    }
+
+    // ---------- 本机任务：并发设置 ----------
+    if (cc) {
+      const rows = Array.from(body.querySelectorAll<HTMLElement>(".cc-card[data-sec=ccfg-concurrency] .ccfg-row"));
+      const ccDirty = (): void => {
+        let n = 0;
+        for (const row of rows) {
+          const ctl = row.querySelector("input") as HTMLInputElement;
+          const changed = ctl.value !== (row.dataset.base ?? "");
+          row.classList.toggle("dirty", changed);
+          if (changed) n++;
+        }
+        const d = $("ccfg-dirty");
+        if (d) { d.textContent = n ? `有 ${n} 项未保存` : "无改动"; d.classList.toggle("dirty-n", n > 0); }
+        const b = $("ccfg-save");
+        if (b) b.hidden = n === 0;
+      };
+      for (const row of rows) {
+        const ctl = row.querySelector("input") as HTMLInputElement;
+        ctl.addEventListener("input", ccDirty);
+        ctl.addEventListener("change", ccDirty);
+      }
+      const saveBtn = $("ccfg-save") as HTMLButtonElement | null;
+      if (saveBtn) saveBtn.onclick = async () => {
+        const ew = parseInt(($("ccfg-extract_workers") as HTMLInputElement).value, 10);
+        const qc = parseInt(($("ccfg-queue_cap") as HTMLInputElement).value, 10);
+        if (isNaN(ew) || ew < 1 || ew > 8) { toast("音轨提取并发需在 1 ~ 8 之间", "err"); return; }
+        if (isNaN(qc) || qc < 1 || qc > 16) { toast("同时处理任务数需在 1 ~ 16 之间", "err"); return; }
+        try {
+          await t.putClientConfig!({ extract_workers: ew, queue_cap: qc } as ClientConfig);
+          state.ccfg = normalizeClientConfig({ ...(state.ccfg || {}), extract_workers: ew, queue_cap: qc });
+          jav()?.wakeExtract?.();
+          pumpDispatch();
+          toast("本机设置已保存（立即生效，无需重启）", "ok");
+          for (const row of rows) row.dataset.base = row.querySelector("input")?.value || "";
+          ccDirty();
+        } catch (e) { toast((e as Error).message, "err"); }
+      };
+    }
+
+    // ---------- 更新设置 + 日志入口 ----------
     const upSave = $("cc-up-save") as HTMLButtonElement | null;
     if (upSave) {
-      // 0.2.49 P7：更新卡补 dirty 追踪（与并发/扫描卡同语义：脏行高亮 + 计数，保存成功重置基准）
       const upRows = Array.from(body.querySelectorAll<HTMLElement>(".cc-card[data-sec=ccfg-desktop-update] .ccfg-row"));
-      const upRowVal = (row: HTMLElement) => {
+      const upRowVal = (row: HTMLElement): string => {
         const ctl = row.querySelector("input") as HTMLInputElement;
         return ctl.type === "checkbox" ? (ctl.checked ? "1" : "0") : ctl.value;
       };
@@ -7764,64 +8156,13 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           for (const row of upRows) row.dataset.base = upRowVal(row);
           upDirty();
           toast("更新设置已保存（立即生效）", "ok");
-        } catch (e) {
-          toast((e as Error).message, "err");
-        }
+        } catch (e) { toast((e as Error).message, "err"); }
       };
     }
-    // 桌面专属：文件夹监听（与派单页监听面板同数据源：目录行增删 + 总开关）
-    const wAdd = $("cc-watch-add") as HTMLButtonElement | null;
-    if (wAdd) {
-      const ctl = ccWatchCtl;
-      if (ctl) {
-        const ccWatchAddFlow = async (): Promise<void> => {
-          const inp = $("cc-watch-add-input") as HTMLInputElement | null;
-          const p = inp?.value.trim() || "";
-          if (!p) return;
-          const st = ctl.state();
-          const cur = st?.paths ?? [];
-          if (cur.includes(p)) { toast("该目录已在监听中", "err"); return; }
-          const r = await ctl.set([...cur, p], st?.enabled ?? false);
-          if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
-          if (inp) inp.value = "";
-          ccWatchRenderBits(ctl.state());
-        };
-        wAdd.onclick = () => { void ccWatchAddFlow(); };
-        const ccInp = $("cc-watch-add-input") as HTMLInputElement | null;
-        if (ccInp) ccInp.addEventListener("keydown", (e) => { if (e.key === "Enter") void ccWatchAddFlow(); });
-        const ccPick = $("cc-watch-add-pick");
-        if (ccPick) {
-          ccPick.onclick = async () => {
-            const p = await ctl.pickDir();
-            if (p) {
-              const inp = $("cc-watch-add-input") as HTMLInputElement | null;
-              if (inp) { inp.value = p; void ccWatchAddFlow(); }
-            }
-          };
-        }
-        const wToggle = $("cc-watch-toggle") as HTMLButtonElement;
-        wToggle.onclick = async () => {
-          const st = ctl.state();
-          const r = await ctl.set(st?.paths ?? [], !st?.enabled);
-          if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
-          ccWatchRenderBits(ctl.state());
-        };
-        const ccRows = $("cc-watch-rows");
-        if (ccRows) {
-          ccRows.addEventListener("click", async (e) => {
-            const t = (e.target as HTMLElement).closest<HTMLButtonElement>("button.watch-row-del");
-            const p = t?.dataset.cwp;
-            if (!p) return;
-            const st = ctl.state();
-            const paths = (st?.paths ?? []).filter((x) => x !== p);
-            const r = await ctl.set(paths, (st?.enabled ?? false) && paths.length > 0);
-            if (!r.ok) { toast(r.error || "监听设置失败", "err"); return; }
-            ccWatchRenderBits(ctl.state());
-          });
-        }
-        ccWatchRenderBits(ctl.state()); // 初始化目录行 + 状态（模板占位为空）
-      }
-    }
+    const openLogs = $("cc-open-logs") as HTMLButtonElement | null;
+    if (openLogs) openLogs.onclick = () => webShowView("logs" as ViewName);
+    const checkUp = $("cc-check-update") as HTMLButtonElement | null;
+    if (checkUp) checkUp.onclick = () => { ($("up-check") as HTMLButtonElement | null)?.click(); };
   }
 
   // ---------- 日志中心独立页（0.2.66：设置页卡片 → 侧边栏一级视图；环仍在 main 进程，页面做过滤 + 展示） ----------
@@ -7980,10 +8321,10 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   // ---------- 共享工作台导航 + 平台必要的桌面窗口控制 ----------
   // Web 与 Desktop 使用同一套导航节点、视图状态和交互；桌面只额外保留窗口控制。
   // 0.2.66：日志中心从设置页升为侧边栏一级视图「日志」（仅桌面形态：日志环在 main 进程，web 无桥）
-  const VIEWS = ["engines", "dispatch", "jobs", "ccfg", "logs"] as const;
+  const VIEWS = ["dispatch", "jobs", "ccfg", "logs"] as const;
   type ViewName = (typeof VIEWS)[number];
   const secs: Record<ViewName, HTMLElement> = {
-    engines: $("sec-engines"), dispatch: $("sec-dispatch"), jobs: $("sec-jobs"), ccfg: $("sec-ccfg"), logs: $("sec-logs"),
+    dispatch: $("sec-dispatch"), jobs: $("sec-jobs"), ccfg: $("sec-ccfg"), logs: $("sec-logs"),
   };
   if (platform.kind !== "desktop") document.querySelector('.view-tab[data-view="logs"]')?.remove(); // web 形态无日志环：入口整体移除
   const navItems = Array.from(document.querySelectorAll<HTMLButtonElement>("#nav .view-tab[data-view]"));
@@ -8002,10 +8343,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   // 0.2.49 P6：设置页未保存改动检测 —— 客户端卡 / 服务端表单任一 dirty 即视为脏
   function ccViewDirty(): boolean {
     const body = $("cc-body");
-    if (!body) return false;
-    if (body.querySelector(".ccfg-row.dirty")) return true;
-    if (body.querySelector("#srv-body .cfg-row.dirty")) return true;
-    return false;
+    return !!body && !!body.querySelector(".cfg-row.dirty");
   }
   webShowView = (view: ViewName) => {
     // 0.2.49 P6：离开设置视图 / 重设已激活的设置 tab 都会整体重渲染（改动静默丢失）→ 先确认
@@ -8016,7 +8354,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     else if (currentView === "logs") stopLogsPolling();
     for (const v of VIEWS) secs[v].classList.toggle("view-on", v === view);
     for (const item of navItems) {
-      const active = item.dataset.view === view;
+      const active = item.dataset.view === (view === "logs" ? "ccfg" : view);
       item.classList.toggle("on", active);
       item.setAttribute("aria-selected", active ? "true" : "false");
     }
@@ -8029,6 +8367,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (view === "ccfg") void renderCcView(); // 激活即重渲染（取最新值；seq 丢弃过期异步）
   };
   initLogsView(); // 日志中心独立页控件一次性挂接（幂等；重渲染无关）
+  const logsBack = $("logs-back") as HTMLButtonElement | null;
+  if (logsBack) logsBack.onclick = () => webShowView("ccfg");
   webShowView(initialView);
   for (const item of navItems) {
     item.addEventListener("click", () => webShowView(item.dataset.view as ViewName));

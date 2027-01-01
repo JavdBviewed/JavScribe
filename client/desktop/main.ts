@@ -1551,6 +1551,74 @@ function registerIpc(): void {
           if (r.status !== 200) throw configError(r.status, r.data);
           return { ok: true };
         }
+        case "getProviders": {
+          const entry = engineByName(String(a0));
+          const r = await httpJson<any>(entry.url + "/providers", { timeoutMs: 15000 });
+          if (r.status !== 200) throw configError(r.status, r.data);
+          return { ok: true, data: r.data };
+        }
+        case "saveProvider": {
+          const entry = engineByName(String(a0));
+          let body: Record<string, unknown>;
+          try {
+            body = JSON.parse(String(a1 || "{}"));
+          } catch {
+            return { ok: false, error: "供应商数据格式错误" };
+          }
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (entry.api_key) headers["X-Api-Key"] = entry.api_key;
+          const r = await httpJson<any>(entry.url + "/providers", {
+            method: "POST", headers, body: JSON.stringify(body), timeoutMs: 15000,
+          });
+          if (r.status !== 200) throw configError(r.status, r.data);
+          return { ok: true, data: r.data };
+        }
+        case "deleteProvider": {
+          const entry = engineByName(String(a0));
+          const r = await httpJson<any>(entry.url + "/providers/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: String(a1 || "") }),
+            timeoutMs: 15000,
+          });
+          if (r.status !== 200) throw configError(r.status, r.data);
+          return { ok: true, data: r.data };
+        }
+        case "testProvider": {
+          const entry = engineByName(String(a0));
+          let probe: Record<string, unknown>;
+          try {
+            probe = JSON.parse(String(a1 || "{}"));
+          } catch {
+            return { ok: false, error: "测试参数格式错误" };
+          }
+          const r = await httpJson<any>(entry.url + "/providers/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(probe),
+            timeoutMs: 25000,
+          });
+          if (r.status === 200 && r.data && typeof r.data === "object") return { ok: true, data: r.data };
+          if (r.status === 400) return { ok: false, error: String((r.data as { error?: string })?.error || "测试参数不正确") };
+          throw serveError(r.status, r.data);
+        }
+        case "putRoles": {
+          const entry = engineByName(String(a0));
+          let roles: unknown;
+          try {
+            roles = JSON.parse(String(a1 || "{}"));
+          } catch {
+            return { ok: false, error: "用途数据格式错误" };
+          }
+          const r = await httpJson<any>(entry.url + "/roles", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ roles }),
+            timeoutMs: 15000,
+          });
+          if (r.status !== 200) throw configError(r.status, r.data);
+          return { ok: true, data: r.data };
+        }
         case "getClientConfig": {
           return { ok: true, data: clientCfgLoad() };
         }

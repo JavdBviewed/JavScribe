@@ -14,11 +14,11 @@ test("桌面壳结构（frameless 标题栏 + 侧边栏导航 + 默认视图 dis
   await expect(page.locator(".tb-logo")).toBeVisible();
   await expect(page.locator(".tb-app")).toHaveText("JavScribe Client");
   for (const id of ["win-min", "win-max", "win-close"]) await expect(page.locator(`#${id}`)).toBeVisible();
-  // 侧边栏五视图导航（顺序：字幕服务 / 生成字幕 / 字幕任务 / 设置 / 日志；日志 0.2.66 由设置页升为一级视图）
+  // 单体版侧边栏三视图：生成字幕 / 字幕任务 / 设置
   await expect(page.locator("#nav")).toBeVisible();
   const navLabels = page.locator("#nav .view-tab > span:not(.nav-badge)");
-  expect(await navLabels.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["字幕服务", "生成字幕", "字幕任务", "设置", "日志"]);
-  expect(await page.locator("#nav .view-tab").evaluateAll((els) => els.map((e) => e.dataset.view))).toEqual(["engines", "dispatch", "jobs", "ccfg", "logs"]);
+  expect(await navLabels.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["生成字幕", "字幕任务", "设置"]);
+  expect(await page.locator("#nav .view-tab").evaluateAll((els) => els.map((e) => e.dataset.view))).toEqual(["dispatch", "jobs", "ccfg"]);
   // 默认视图 = dispatch（新 userData，localStorage 空）
   await expect(page.locator(".view-tab[data-view=dispatch]")).toHaveClass(/on/);
   await expect(page.locator("#sec-dispatch")).toHaveClass(/view-on/);
@@ -161,27 +161,6 @@ test("侧边栏脚注与 modal/toast 结构（JAVSCRIBE-CLIENT）", async ({ pag
   await expect(page.locator("#toasts")).toHaveAttribute("aria-live", "polite");
 });
 
-test("预设服务卡片结构（小飞机跳转 + 版本/设备/运行 tag）", async ({ page }) => {
-  await goView(page, "engines");
-  const card = page.locator('article.eng[data-name="mock"]');
-  await expect(card).toHaveClass(/on/);
-  await expect(card.locator(".lamp")).toHaveCount(1);
-  await expect(card.locator("h3")).toHaveText("mock");
-  // 0246 A：卡片齿轮已删，服务设置迁入「设置 → 服务端」（编辑/删除保持）
-  await expect(card.locator(".icon-btn.set")).not.toBeAttached();
-  await expect(card.locator(".icon-btn.del")).toHaveAttribute("title", "删除服务");
-  // 地址不是超链接：跳转按钮是独立小飞机（eng-go），地址文本本身无 <a>
-  const go = card.locator(".eng-go");
-  await expect(go).toHaveAttribute("href", MOCK);
-  await expect(go.locator("svg")).toHaveCount(1);
-  const urlTxt = card.locator(".eng-url-txt");
-  expect(await urlTxt.innerHTML()).not.toContain("<a");
-  await expect(urlTxt).toHaveText(MOCK);
-  const tags = card.locator(".eng-specs .tag");
-  await expect(tags).toHaveCount(3);
-  expect(await tags.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["cuda", "v0.1.0", "运行 0"]);
-});
-
 test("监听面板结构（桌面形态：灯 + 文案 + 多目录行 + 添加输入/选择 + 启停）", async ({ page }) => {
   await expect(page.locator("#watch-panel")).toBeVisible();
   await expect(page.locator("#watch-panel .watch-title")).toContainText("监听本机文件夹");
@@ -193,12 +172,6 @@ test("监听面板结构（桌面形态：灯 + 文案 + 多目录行 + 添加�
   await expect(page.locator("#watch-add")).toHaveText("添加");
   await expect(page.locator("#watch-toggle")).toHaveText("开始监听");
   await expect(page.locator("#watch-toggle")).toBeDisabled(); // 初始无目录
-});
-
-test("engines-empty 文案为桌面环境变量名", async ({ page }) => {
-  // env 预置 mock 时该空态隐藏，但 DOM 仍在：断言文案已是 JAVSCRIBE_ENGINES
-  await expect(page.locator("#engines-empty")).toContainText("JAVSCRIBE_ENGINES");
-  await expect(page.locator("#engines-empty")).not.toContainText("JAV_ENGINES=");
 });
 
 test("页面源码不引 ffmpeg.wasm（提取由 main 进程承担）", async ({ page }) => {
