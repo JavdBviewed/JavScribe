@@ -106,7 +106,7 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("subtitle.naming", "输出命名方式", "enum", ["rename", "keep"], False),
     ("subtitle.formats", "输出格式（逗号分隔）", "list", None, False),
     ("subtitle.tag_formats", "语言标签适用扩展名（逗号分隔）", "list", None, False),
-    ("subtitle.output_dir", "输出目录（服务端路径）", "string", None, False),
+    ("subtitle.output_dir", "输出目录（本机路径）", "string", None, False),
     ("subtitle.skip_if_exists", "字幕已存在时跳过", "bool", None, False),
     ("subtitle.overwrite", "覆盖已存在字幕", "bool", None, False),
     ("subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], False),
@@ -132,7 +132,7 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     # —— 校对（供应商绑定见 /roles）——
     ("polish.batch_lines", "校对批行数", "int", None, False),
     ("polish.timeout_s", "校对请求超时（秒）", "int", None, False),
-    # —— 扫描规则（服务端 /scan 生效）——
+    # —— 扫描规则（/scan 生效）——
     ("scan.video_exts", "视频扩展名（逗号分隔）", "list", None, False),
     ("scan.subtitle_patterns", "已有字幕判定后缀（逗号分隔）", "list", None, False),
     ("scan.recurse", "扫描时进入子目录", "bool", None, False),

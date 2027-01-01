@@ -5,9 +5,6 @@
 MOSS 识别链路中的以下文件来自 https://github.com/jaykwok/jav-sub （Apache-2.0），
 按 Apache License 2.0 使用，许可全文见 `THIRD_PARTY_LICENSES/jav-sub-APACHE-2.0.txt`：
 
-- `src/jav_scribe/core/moss/moss_mel.py`
-- `src/jav_scribe/core/moss/moss_spec.py`
-- `src/jav_scribe/core/moss/ggml_engine.py`
 - `src/jav_scribe/core/moss/chunking.py`
 - `src/jav_scribe/core/moss/planner.py`
 - `src/jav_scribe/core/moss/vocalisation.py`

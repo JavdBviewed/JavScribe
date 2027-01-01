@@ -27,7 +27,7 @@ test("日志中心独立页：侧边栏「日志」入口 + 页面结构（标�
   expect(await page.locator("#logs-source option").evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value)))
     .toEqual(["all", "main", "ui", "serve"]);
   expect(await page.locator("#logs-source option").evaluateAll((els) => els.map((e) => e.textContent)))
-    .toEqual(["全部", "主进程", "页面", "内嵌 serve"]);
+    .toEqual(["全部", "主进程", "页面", "本地核心"]);
   expect(await page.locator("#logs-level option").evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value)))
     .toEqual(["", "debug", "info", "warn", "error"]);
   await expect(page.locator("#logs-q")).toBeVisible();
