@@ -1,7 +1,7 @@
-// 本地服务端集成 e2e（仅 desktop 形态；CI 冒烟不含此文件，本地全量回归跑）
+// 本地核心集成 e2e（仅 desktop 形态；CI 冒烟不含此文件，本地全量回归跑）
 //   A 检测 + 自动拉起：env JAVSCRIBE_LOCAL_SERVE_CMD 指向 wrapper（node → mock-serve，
 //     与真实 exe 同款 `--port N` 调用约定），客户端 detached 拉起 → health 就绪 →
-//     登记「本地服务端」引擎卡 + 状态行运行中
+//     登记「本地核心」引擎卡 + 状态行运行中
 //   B 未检测：dev 态 exe 同目录无服务程序 → 提示文案可见、不拉起、端口无监听
 //   C 已在线：端口已有实例 → 直接复用，不重复拉起（MOCK_COUNT_FILE 计数断言）
 import { test as base, expect, _electron as electron } from "@playwright/test";
@@ -74,8 +74,8 @@ async function launchLS(userData: string, extraEnv: Record<string, string>) {
   });
 }
 
-/** 等 state.engines 里「本地服务端」上线（health 就绪后引擎卡才出现） */
-async function waitForLocalEngine(page: import("@playwright/test").Page, name = "本地服务端") {
+/** 等 state.engines 里「本地核心」上线（health 就绪后引擎卡才出现） */
+async function waitForLocalEngine(page: import("@playwright/test").Page, name = "本地核心") {
   await page.waitForFunction(
     (n) => {
       try {
@@ -90,7 +90,7 @@ async function waitForLocalEngine(page: import("@playwright/test").Page, name = 
   );
 }
 
-test("A 检测 + 自动拉起：本地服务端运行中 + 引擎卡在线", async ({ userData }, testInfo) => {
+test("A 检测 + 自动拉起：本地核心运行中 + 引擎卡在线", async ({ userData }, testInfo) => {
   const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
   const wrapper = makeWrapper(countFile);
   const app = await launchLS(userData, {
@@ -105,11 +105,11 @@ test("A 检测 + 自动拉起：本地服务端运行中 + 引擎卡在线", asy
     await page.locator("#local-serve-status.show").waitFor({ timeout: 30_000 });
     await expect(page.locator("#local-serve-status-text")).toContainText("运行中");
     await expect(page.locator("#local-serve-status-text")).toContainText(`127.0.0.1:${PORT_A}`);
-    await expect(page.locator("#local-serve-status-text")).toContainText("已登记为「本地服务端」");
+    await expect(page.locator("#local-serve-status-text")).toContainText("已登记为「本地核心」");
     await expect(page.locator("#local-serve-hint")).toBeHidden();
-    // 「本地服务端」引擎卡在线
+    // 「本地核心」引擎卡在线
     await waitForLocalEngine(page);
-    await expect(page.locator('#engine-grid article.eng[data-name="本地服务端"].on')).toBeVisible();
+    await expect(page.locator('#engine-grid article.eng[data-name="本地核心"].on')).toBeVisible();
     // 客户端拉起的 mock 真实在监听，且只拉起了一次
     const health = await (await page.request.get(`http://127.0.0.1:${PORT_A}/health`)).json();
     expect(health.ok).toBe(true);
@@ -130,10 +130,10 @@ test("B 未检测：提示文案可见、不拉起、端口无监听", async ({ 
     const page = await app.firstWindow();
     await goView(page, "engines");
     await expect(page.locator("#local-serve-hint")).toBeVisible();
-    await expect(page.locator("#local-serve-hint")).toContainText("未检测到本地服务端");
+    await expect(page.locator("#local-serve-hint")).toContainText("未检测到本地核心");
     await expect(page.locator("#local-serve-hint")).toContainText("JavScribe Serve");
     await expect(page.locator("#local-serve-status")).toBeHidden();
-    await expect(page.locator('#engine-grid article.eng[data-name="本地服务端"]')).toHaveCount(0);
+    await expect(page.locator('#engine-grid article.eng[data-name="本地核心"]')).toHaveCount(0);
     const r = await page.request.get(`http://127.0.0.1:${PORT_B}/health`).catch(() => null);
     expect(r === null || !r.ok()).toBeTruthy();
   } finally {

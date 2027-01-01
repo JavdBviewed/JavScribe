@@ -2,76 +2,41 @@
   "profile": "local",
   "profiles": {
     "local": {
-      "infer": {
-        "command": "C:\\Tools\\ChickenRice\\infer.exe",
-        "cwd": null,
-        "model": "models",
-        "device": "cpu",
-        "preset": "cpu",
-        "log_level": "DEBUG",
-        "batch": false,
-        "max_batch_size": 8,
-        "extra_args": [],
-        "engine": "chickenrice"
+      "providers": [
+        {
+          "id": "relay-main",
+          "name": "我的中转站",
+          "base_url": "https://relay.example.com/v1",
+          "api_key": "替换为你的 API Key"
+        }
+      ],
+      "roles": {
+        "transcription": { "provider": "relay-main", "model": "MOSS-Transcribe" },
+        "translation": { "provider": "relay-main", "model": "Qwen4-35B-A3B-Uncensored" },
+        "proofread": { "provider": "", "model": "" }
+      },
+      "transcribe": {
+        "chunk_target_s": 180,
+        "language": "ja",
+        "prompt": "",
+        "concurrency": 1
       },
       "subtitle": {
-        "formats": [
-          "srt"
-        ],
+        "formats": ["srt"],
         "lang_tag": "zh",
         "naming": "rename",
         "output_dir": null,
         "skip_if_exists": true,
         "overwrite": false,
-        "tag_formats": [
-          "srt",
-          "vtt"
-        ],
+        "tag_formats": ["srt", "vtt"],
+        "skip_embedded": "target",
+        "embedded_langs": ["zh"],
+        "marker": true,
         "output_mode": "zh",
-        "conflict": "auto"
-      },
-      "polish": {
-        "enabled": false,
-        "base_url": "",
-        "api_key": "",
-        "model": "",
-        "batch_lines": 60
-      },
-      "emby": {
-        "enabled": false,
-        "url": "",
-        "api_key": ""
-      },
-      "watch": {
-        "dirs": [
-          "D:\\Videos\\JAV"
-        ],
-        "interval_s": 10,
-        "process_existing": true
-      },
-      "jasna": {
-        "enabled": false,
-        "command": "",
-        "output": "{stem}_restored{ext}",
-        "preset": "Default"
-      },
-      "storage": {
-        "retention_days": 7
-      },
-      "moss": {
-        "runtime_dir": "",
-        "model_path": "",
-        "mmproj_path": "",
-        "prompt": "",
-        "hotwords": "",
-        "chunk_target_s": 180,
-        "n_ctx": 8192,
-        "gpu_device": 0,
-        "max_new_tokens": 0,
+        "conflict": "auto",
         "filter_vocalisations": false
       },
       "translate": {
-        "backend": "llamacpp",
         "target_lang": "简体中文",
         "style": "",
         "glossary": "",
@@ -79,131 +44,30 @@
         "term_female": "",
         "timeout_s": 300,
         "cache_enabled": true,
-        "openai.base_url": "",
-        "openai.model": "",
-        "openai.api_key": "",
         "openai.json_schema": true,
-        "openai.batch_size": 40,
-        "llamacpp.server_path": "",
-        "llamacpp.model_path": "",
-        "llamacpp.ctx_size": 4096,
-        "llamacpp.parallel": 1,
-        "llamacpp.batch_size": 12
-      }
-    },
-    "server": {
-      "infer": {
-        "command": "python3 /opt/chickenrice/infer.py",
-        "cwd": "/opt/chickenrice",
-        "model": "models/whisper-large-v2-translate-zh-v0.2-st-ct2",
-        "device": "cuda",
-        "preset": "gpu_batch",
-        "log_level": "DEBUG",
-        "batch": true,
-        "max_batch_size": 8,
-        "extra_args": [],
-        "engine": "chickenrice"
-      },
-      "subtitle": {
-        "formats": [
-          "srt"
-        ],
-        "lang_tag": "zh",
-        "naming": "rename",
-        "output_dir": null,
-        "skip_if_exists": true,
-        "overwrite": false,
-        "tag_formats": [
-          "srt",
-          "vtt"
-        ],
-        "output_mode": "zh",
-        "conflict": "auto"
+        "openai.batch_size": 40
       },
       "polish": {
-        "enabled": false,
-        "base_url": "",
-        "api_key": "",
-        "model": "",
-        "batch_lines": 60
-      },
-      "emby": {
-        "enabled": false,
-        "url": "",
-        "api_key": ""
+        "batch_lines": 60,
+        "timeout_s": 600
       },
       "watch": {
-        "dirs": [
-          "/media/jav"
-        ],
+        "dirs": ["D:\\Videos\\JAV"],
         "interval_s": 10,
-        "process_existing": false
-      },
-      "jasna": {
-        "enabled": false,
-        "command": "",
-        "output": "{stem}_restored{ext}",
-        "preset": "Default"
+        "process_existing": true
       },
       "scan": {
-        "video_exts": [
-          "mp4",
-          "mkv",
-          "avi",
-          "mov",
-          "webm",
-          "flv",
-          "wmv",
-          "ts",
-          "m2ts",
-          "mpg",
-          "mpeg"
-        ],
-        "subtitle_patterns": [
-          ".zh.srt",
-          ".srt"
-        ],
+        "video_exts": ["mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "ts", "m2ts", "mpg", "mpeg"],
+        "subtitle_patterns": [".zh.srt", ".srt"],
         "recurse": true
       },
       "storage": {
         "retention_days": 7
-      },
-      "moss": {
-        "runtime_dir": "",
-        "model_path": "",
-        "mmproj_path": "",
-        "prompt": "",
-        "hotwords": "",
-        "chunk_target_s": 180,
-        "n_ctx": 8192,
-        "gpu_device": 0,
-        "max_new_tokens": 0,
-        "filter_vocalisations": false
-      },
-      "translate": {
-        "backend": "llamacpp",
-        "target_lang": "简体中文",
-        "style": "",
-        "glossary": "",
-        "term_male": "",
-        "term_female": "",
-        "timeout_s": 300,
-        "cache_enabled": true,
-        "openai.base_url": "",
-        "openai.model": "",
-        "openai.api_key": "",
-        "openai.json_schema": true,
-        "openai.batch_size": 40,
-        "llamacpp.server_path": "",
-        "llamacpp.model_path": "",
-        "llamacpp.ctx_size": 4096,
-        "llamacpp.parallel": 1,
-        "llamacpp.batch_size": 12
       }
     }
   },
   "progress": {
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8300
   }
 }

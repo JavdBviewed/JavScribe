@@ -63,6 +63,16 @@ jobs:
           restore-keys: |
             javscribe-ffmpeg-win-
       - run: node scripts/fetch-ffmpeg.mjs win
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 构建本地核心（PyInstaller）
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller .
+          python -m PyInstaller --noconfirm --clean jav-scribe-serve.spec
+          test -f dist/JavScribeCore.exe
       - run: pnpm typecheck
       - run: pnpm test:unit:client
       - run: pnpm build:desktop
@@ -122,6 +132,15 @@ jobs:
           restore-keys: |
             javscribe-ffmpeg-linux-
       - run: node scripts/fetch-ffmpeg.mjs linux
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 构建本地核心（PyInstaller）
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller .
+          python -m PyInstaller --noconfirm --clean jav-scribe-serve.spec
+          test -x dist/jav-scribe-core
       - run: pnpm typecheck
       - run: pnpm test:unit:client
       - run: pnpm build:desktop

@@ -73,10 +73,6 @@ const REWRITES = [
   ["<body>", "<body class=\"desktop\">"],
   [WEB_HEADER_BLOCK, TITLEBAR_NAV],
   [WEB_FOOTER_BLOCK, ""],
-  ["mp4 / mkv / ts / mov … 小文件只传音轨，大文件传整片<span class=\"help\" tabindex=\"0\" data-tip=\"默认在你自己的浏览器里提取音轨，只上传 ~35MB 音频（≤1.6GB）；更大的文件自动改传整片，原片只到所选服务，不出该服务所在机器。\">?</span>",
-   "mp4 / mkv / ts / mov … 小文件只传音轨，大文件传整片<span class=\"help\" tabindex=\"0\" data-tip=\"在本机提取音轨，只上传 ~35MB 音频（无大小限制）；选「整片直传字幕服务」时完整视频直接传给所选服务。\">?</span>"],
-  ["仅对「选择文件 / 选择文件夹」上传的影片有效：任务完成后把 srt 自动写回影片原目录（页面需以 https 访问并保持打开；拖入或浏览器不支持时改为自动下载，需手动放到影片旁）。「扫描目录」任务无需勾选——完成后字幕自动落回客户端部署机影片旁（Web 形态即本页面所在机器）。",
-   "仅对「选择文件 / 选择文件夹」选取或拖入的本机影片有效：任务完成后把 srt 自动写回影片原目录；写回失败时改为自动下载（保存对话框）。「扫描目录」任务无需勾选——完成后字幕自动落回本机影片旁。"],
   ["<audio id=\"demo-audio\" preload=\"auto\" src=\"/demo/ja-hello.mp3\"></audio>",
    "<audio id=\"demo-audio\" preload=\"auto\" src=\"./demo/ja-hello.mp3\"></audio>"],
 ];

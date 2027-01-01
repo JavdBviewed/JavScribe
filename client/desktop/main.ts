@@ -3948,7 +3948,7 @@ async function jobsSummaryAll(): Promise<unknown> {
 //     onefile 父子结构）；用户手动启动的实例（启动前已在线）不受影响，重启探活复用
 // ---------------------------------------------------------------------------
 
-const LS_ENGINE_NAME = "本地服务端";
+const LS_ENGINE_NAME = "本地核心";
 const LS_HEALTH_TIMEOUT_MS = 1500;
 const LS_START_TIMEOUT_MS = 20_000;
 const LS_POLL_MS = 500;
@@ -3980,13 +3980,23 @@ let lsSpawnedByUs = false;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** 服务程序路径：env 覆盖（e2e/dev）> 打包态 exe 同目录探测 */
+/** 本地核心可执行文件路径：env 覆盖（e2e/dev）> 应用目录 > resources 目录 */
 function localServeExePath(): string {
   const envCmd = (process.env.JAVSCRIBE_LOCAL_SERVE_CMD || "").trim();
   if (envCmd) return envCmd;
-  const exe = process.platform === "win32" ? "JavScribeServe.exe" : "jav-scribe-serve";
-  const p = path.join(path.dirname(process.execPath), exe);
-  return fs.existsSync(p) ? p : "";
+  const names = process.platform === "win32"
+    ? ["JavScribeCore.exe", "JavScribeServe.exe"]
+    : ["jav-scribe-core", "jav-scribe-serve"];
+  const dirs = [path.dirname(process.execPath)];
+  const res = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (res) dirs.push(res);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const p = path.join(dir, name);
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return "";
 }
 
 async function lsHealth(): Promise<boolean> {

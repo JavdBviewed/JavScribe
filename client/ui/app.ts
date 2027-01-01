@@ -7207,10 +7207,10 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
             lsLamp.classList.toggle("err", !st.running && !!st.error);
           }
           const txt = st.running
-            ? `本地服务端运行中 · <span class="mono">${esc(st.url)}</span> · 已登记为「本地服务端」`
+            ? `本地核心运行中 · <span class="mono">${esc(st.url)}</span> · 已登记为「本地核心」`
             : st.starting
-              ? `本地服务端启动中…（${esc(st.url)}）`
-              : `本地服务端未运行 · ${esc(st.url)}${st.error ? ` · ${esc(st.error)}` : ""}`;
+              ? `本地核心启动中…（${esc(st.url)}）`
+              : `本地核心未运行 · ${esc(st.url)}${st.error ? ` · ${esc(st.error)}` : ""}`;
           if (lsText && txt !== lastHtml) {
             lastHtml = txt;
             lsText.innerHTML = txt;

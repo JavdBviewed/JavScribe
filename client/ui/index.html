@@ -76,9 +76,9 @@
 
     <div id="drop" role="button" tabindex="0" aria-label="选择影片文件">
       <div class="drop-icon">&#9654;</div>
-      <div class="drop-main">拖入影片，或点击选择文件</div>
-      <div class="muted small">mp4 / mkv / ts / mov … 小文件只传音轨，大文件传整片<span class="help" tabindex="0" data-tip="默认在你自己的浏览器里提取音轨，只上传 ~35MB 音频（≤1.6GB）；更大的文件自动改传整片，原片只到所选服务，不出该服务所在机器。">?</span></div>
-      <button type="button" id="pick-folder" class="btn drop-pick" title="在浏览器所在电脑上选择整个文件夹（本地过滤视频与字幕，原片不出该电脑）">选择文件夹</button>
+      <div class="drop-main">拖入影片或日文字幕，或点击选择文件</div>
+      <div class="muted small">mp4 / mkv / ts / mov … 也支持已有日文字幕 .srt（跳过识别，只翻译）</div>
+      <button type="button" id="pick-folder" class="btn drop-pick" title="选择本机上的整个文件夹（本地过滤视频与字幕，原片不出本机）">选择文件夹</button>
       <input type="file" id="file" hidden accept=".mp4,.mkv,.ts,.m2ts,.avi,.mov,.mp3,.m4a,.flac,.wav,.ogg,.opus,.webm,.srt">
       <input type="file" id="folder" hidden webkitdirectory>
     </div>
@@ -119,18 +119,18 @@
 
     <div id="scan-panel">
       <div class="scan-head">
-        <span class="scan-title">扫描客户端目录</span>
-        <span class="muted small"><span id="scan-scope-text">扫描运行 JavScribe 的这台机器，不是当前浏览器电脑。</span><span class="help" tabindex="0" id="scan-help" data-tip="这里扫描的是运行 JavScribe 客户端的机器。普通扫描只读取文件名、大小和同目录字幕文件，不会打开视频，也不会触发网盘下载。要处理浏览器电脑里的文件，请使用上方「选择文件 / 选择文件夹」。">?</span></span>
+        <span class="scan-title">扫描本机目录</span>
+        <span class="muted small"><span id="scan-scope-text">扫描这台电脑上的影片目录，任务和字幕都在本机。</span><span class="help" tabindex="0" id="scan-help" data-tip="扫描这台电脑上的目录。普通扫描只读取文件名、大小和同目录字幕文件，不会打开视频，也不会触发网盘下载。">?</span></span>
       </div>
       <div class="scan-bar">
         <label class="field grow">
           <span class="field-label">扫描路径</span>
           <input id="scan-path" class="mono" placeholder="例如 /mnt/115/JPMV/115DZL" spellcheck="false" autocomplete="off">
         </label>
-        <button id="scan-browse" class="btn" type="button" title="选择运行 JavScribe 的机器上的目录">浏览目录</button>
+        <button id="scan-browse" class="btn" type="button" title="选择本机目录">浏览目录</button>
         <button id="scan-go" class="btn btn-primary" disabled>开始扫描</button>
       </div>
-      <div class="muted small" id="scan-rules-hint">扫描规则（视频扩展名 / 已有字幕判定 / 递归 / 忽略小于 / 文件名标记）统一在「设置 → 客户端 → 扫描规则」维护。</div>
+      <div class="muted small" id="scan-rules-hint">扫描规则（视频扩展名 / 已有字幕判定 / 递归 / 忽略小于 / 文件名标记）统一在「设置 → 文件与监听 → 扫描规则」维护。</div>
       <div id="scan-task-status" class="scan-task-status" hidden role="status" aria-live="polite">
         <div class="scan-task-main"><span class="scan-task-dot" aria-hidden="true"></span><span id="scan-task-text"></span></div>
         <div class="scan-task-actions">
@@ -162,7 +162,7 @@
     <div id="watch-panel" hidden>
       <div class="watch-head">
         <span class="watch-title"><span id="watch-lamp" class="watch-lamp" aria-hidden="true"></span>监听本机文件夹</span>
-        <span class="muted small">新视频自动入列，完成后 srt 自动写回<span class="help" tabindex="0" data-tip="监听本机上的文件夹（可添加多个，各含子文件夹递归；重复/嵌套目录会被拒绝）：新写入完整的视频若同目录还没有同名字幕，自动提交到所选服务生成，完成后 srt 自动写回影片同目录。派发失败会记录，文件变化后自动重试。上方「音轨提取」模式同样适用于被监听的影片。">?</span></span>
+        <span class="muted small">新视频自动入列，完成后 srt 自动写回<span class="help" tabindex="0" data-tip="监听本机上的文件夹（可添加多个，各含子文件夹递归；重复/嵌套目录会被拒绝）：新写入完整的视频若同目录还没有同名字幕，自动提交生成，完成后 srt 自动写回影片同目录。派发失败会记录，文件变化后自动重试。">?</span></span>
       </div>
       <div class="watch-rows" id="watch-rows"></div>
       <div class="scan-bar">

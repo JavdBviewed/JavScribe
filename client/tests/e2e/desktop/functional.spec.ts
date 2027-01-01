@@ -239,25 +239,25 @@ test("retryJob IPC：201 新任务 / 409 无可重试 / 404 不存在（文案�
   expect(r3.error).toBe("任务不存在（已过期）");
 });
 
-test("config IPC：getConfig 37 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
+test("config IPC：getConfig 31 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
   const g = await icall(page, "getConfig", "mock");
   expect(g.ok).toBe(true);
   const items = g.data as Array<{ path: string; value: unknown; secret?: boolean }>;
-  expect(items).toHaveLength(37);
+  expect(items).toHaveLength(31);
   const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
-  expect(byPath["vad.threshold"].value).toBe(0.5);
+  expect(byPath["transcribe.chunk_target_s"].value).toBe(180);
   expect(byPath["storage.retention_days"].value).toBe(7);
-  expect(byPath["polish.api_key"].secret).toBe(true);
+  expect(byPath["translate.cache_enabled"].value).toBe(true);
 
-  expect((await icall(page, "putConfig", "mock", JSON.stringify({ "vad.threshold": 0.7 }))).ok).toBe(true);
+  expect((await icall(page, "putConfig", "mock", JSON.stringify({ "storage.retention_days": 14 }))).ok).toBe(true);
   const g2 = (await icall(page, "getConfig", "mock")).data as Array<{ path: string; value: unknown }>;
-  expect(Object.fromEntries(g2.map((i) => [i.path, i]))["vad.threshold"].value).toBe(0.7);
+  expect(Object.fromEntries(g2.map((i) => [i.path, i]))["storage.retention_days"].value).toBe(14);
 
   // 未知路径 / 类型错（mock 400 → main serveError 文案）
   const p2 = await icall(page, "putConfig", "mock", JSON.stringify({ "infer.cwd": "/x" }));
   expect(p2.ok).toBe(false);
   expect(p2.error).toContain("不支持的配置项");
-  const p3 = await icall(page, "putConfig", "mock", JSON.stringify({ "infer.max_batch_size": 0 }));
+  const p3 = await icall(page, "putConfig", "mock", JSON.stringify({ "storage.retention_days": 0 }));
   expect(p3.ok).toBe(false);
   expect(p3.error).toContain("需要正整数");
   // 坏 JSON

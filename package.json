@@ -15,9 +15,10 @@
     "build:desktop": "node scripts/build-desktop.mjs",
     "test:e2e:desktop": "xvfb-run -a playwright test --config playwright.desktop.config.ts",
     "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
-    "build:release:linux": "pnpm build:desktop && electron-builder --linux",
-    "build:release:win": "pnpm build:desktop && electron-builder --win",
-    "check:version": "node scripts/check-version.mjs"
+    "build:release:linux": "pnpm build:desktop && pnpm build:core && electron-builder --linux",
+    "build:release:win": "pnpm build:desktop && pnpm build:core && electron-builder --win",
+    "check:version": "node scripts/check-version.mjs",
+    "build:core": "python -m PyInstaller --noconfirm --clean jav-scribe-serve.spec"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

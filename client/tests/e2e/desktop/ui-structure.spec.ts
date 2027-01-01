@@ -66,11 +66,10 @@ test("拖放区结构（桌面措辞：本机提取、无大小限制）", async
   await expect(drop).toHaveAttribute("role", "button");
   await expect(drop).toHaveAttribute("tabindex", "0");
   await expect(drop).toHaveAttribute("aria-label", "选择影片文件");
-  await expect(drop.locator(".drop-main")).toHaveText("拖入影片，或点击选择文件");
-  // 桌面措辞：短句主文 + help 提示「本机提取音轨/无大小限制」；无 1.6GB 字样（wasm 上限仅存在于浏览器形态）
+  await expect(drop.locator(".drop-main")).toHaveText("拖入影片或日文字幕，或点击选择文件");
+  // 单体版：不再区分上传/提取模式，直接说明支持的格式与已有字幕导入
   const hint = drop.locator(".muted.small").first();
-  await expect(hint).toHaveText(/小文件只传音轨，大文件传整片/);
-  await expect(hint.locator(".help")).toHaveAttribute("data-tip", /在本机提取音轨，只上传 ~35MB 音频（无大小限制）/);
+  await expect(hint).toHaveText(/也支持已有日文字幕 \.srt/);
   await expect(hint).not.toHaveText(/1\.6GB/);
   await expect(page.locator("#file")).toBeHidden();
   expect(await page.locator("#file").getAttribute("accept")).toContain(".mp4");
@@ -89,7 +88,7 @@ test("派单栏结构（本机提取唯一路径 + autosave）", async ({ page }
 });
 
 test("扫描面板结构（客户端部署机目录语义 + 桌面本机文案）", async ({ page }) => {
-  await expect(page.locator(".scan-title")).toHaveText("扫描客户端目录");
+  await expect(page.locator(".scan-title")).toHaveText("扫描本机目录");
   await expect(page.locator("#scan-path")).toHaveAttribute("placeholder", "本机绝对路径（如 D:\\Videos 或 /media/jav）");
   await expect(page.locator("#scan-go")).toBeDisabled();
   await expect(page.locator("#scan-results")).toBeHidden();

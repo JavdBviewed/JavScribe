@@ -5,7 +5,7 @@
 import http from "node:http";
 import { createHash } from "node:crypto";
 
-// 端口：位置参数或 --port N（本地服务端集成 e2e 用客户端同款 --port 调用约定）
+// 端口：位置参数或 --port N（本地核心集成 e2e 用客户端同款 --port 调用约定）
 const _lsArgv = process.argv.slice(2);
 const _lsPortFlag = _lsArgv.indexOf("--port");
 const _lsPortVal = _lsPortFlag >= 0 ? _lsArgv[_lsPortFlag + 1] : _lsArgv.find((a) => /^\d+$/.test(a));
@@ -21,43 +21,38 @@ const GOOD_KEY = "mock-key-123";
 // ---- 配置项（与 serve progress_api.py CONFIG_ITEMS 一一对应）----
 const CONFIG_ITEMS = [
   ["subtitle.lang_tag", "字幕语言标签", "string", null, false, "zh"],
+  ["subtitle.naming", "输出命名方式", "enum", ["rename", "keep"], false, "rename"],
+  ["subtitle.formats", "输出格式（逗号分隔）", "list", null, false, ["srt"]],
+  ["subtitle.tag_formats", "语言标签适用扩展名", "list", null, false, ["srt", "vtt"]],
+  ["subtitle.output_dir", "输出目录（本机路径）", "string", null, false, ""],
   ["subtitle.skip_if_exists", "字幕已存在时跳过", "bool", null, false, true],
   ["subtitle.overwrite", "覆盖已存在字幕", "bool", null, false, false],
-  ["subtitle.naming", "输出命名方式", "enum", ["rename", "keep"], false, "keep"],
-  ["infer.device", "推理设备", "enum", ["auto", "cpu", "cuda"], false, "auto"],
-  ["infer.model", "字幕模型", "string", null, false, "aishell1-ctc-ja"],
-  ["infer.log_level", "日志级别", "enum", ["DEBUG", "INFO", "WARNING", "ERROR"], false, "INFO"],
-  ["infer.batch", "批量推理", "bool", null, false, true],
-  ["infer.max_batch_size", "批处理大小", "int", null, false, 16],
-  ["vad.threshold", "VAD 语音检测阈值", "float", null, false, 0.5],
-  ["polish.enabled", "启用 AI 润色", "bool", null, false, false],
-  ["polish.base_url", "润色服务地址", "string", null, false, ""],
-  ["polish.model", "润色模型", "string", null, false, ""],
-  ["polish.batch_lines", "润色批行数", "int", null, false, 200],
-  ["polish.api_key", "润色 API Key", "secret", null, true, ""],
-  ["emby.enabled", "启用 Emby 刷新", "bool", null, false, false],
-  ["emby.url", "Emby 地址", "string", null, false, ""],
-  ["emby.api_key", "Emby API Key", "secret", null, true, ""],
-  ["jasna.enabled", "启用音频修复（JASNA）", "bool", null, false, false],
-  ["scan.video_exts", "视频扩展名（逗号分隔）", "list", null, false, ["mp4", "mkv", "ts", "m2ts", "avi", "mov"]],
-  ["scan.subtitle_patterns", "已有字幕判定后缀（逗号分隔）", "list", null, false, [".zh.srt", ".srt"]],
-  ["scan.recurse", "扫描时进入子目录", "bool", null, false, true],
-  ["storage.retention_days", "缓存保留天数（音轨/字幕）", "int", null, false, 7],
-  ["subtitle.output_mode", "字幕输出", "enum", ["zh", "ja_only", "bilingual"], false, "zh"],
-  ["subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], false, "auto"],
   ["subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], false, "target"],
   ["subtitle.embedded_langs", "内嵌字幕目标语言", "list", null, false, ["zh"]],
+  ["subtitle.marker", "字幕写入 JavScribe 指纹", "bool", null, false, true],
+  ["subtitle.output_mode", "字幕输出模式", "enum", ["zh", "ja_only", "bilingual"], false, "zh"],
+  ["subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], false, "auto"],
   ["subtitle.filter_vocalisations", "过滤纯喘息 / 语气词", "bool", null, false, false],
+  ["transcribe.chunk_target_s", "长音频分块上限（秒）", "int", null, false, 180],
+  ["transcribe.language", "转写语言", "string", null, false, "ja"],
+  ["transcribe.prompt", "转写提示词", "string", null, false, ""],
   ["translate.target_lang", "目标语言", "string", null, false, "简体中文"],
   ["translate.style", "翻译风格提示", "string", null, false, ""],
   ["translate.glossary", "自定义术语表", "string", null, false, ""],
   ["translate.term_male", "中文默认男部位译词", "string", null, false, ""],
   ["translate.term_female", "中文默认女部位译词", "string", null, false, ""],
+  ["translate.timeout_s", "翻译请求超时（秒）", "int", null, false, 300],
   ["translate.cache_enabled", "复用已翻译结果", "bool", null, false, true],
-  ["transcribe.chunk_target_s", "长音频分块上限（秒）", "int", null, false, 180],
-  ["transcribe.language", "转写语言", "string", null, false, "ja"],
-  ["transcribe.prompt", "转写提示词", "string", null, false, ""],
+  ["translate.openai.json_schema", "使用严格 JSON Schema", "bool", null, false, true],
+  ["translate.openai.batch_size", "每批字幕条数", "int", null, false, 40],
+  ["polish.batch_lines", "校对批行数", "int", null, false, 60],
+  ["polish.timeout_s", "校对请求超时（秒）", "int", null, false, 600],
+  ["scan.video_exts", "视频扩展名（逗号分隔）", "list", null, false, ["mp4", "mkv", "ts", "m2ts", "avi", "mov"]],
+  ["scan.subtitle_patterns", "已有字幕判定后缀（逗号分隔）", "list", null, false, [".zh.srt", ".srt"]],
+  ["scan.recurse", "扫描时进入子目录", "bool", null, false, true],
+  ["storage.retention_days", "缓存保留天数（音轨/字幕）", "int", null, false, 7],
 ];
+
 const SPEC = Object.fromEntries(CONFIG_ITEMS.map(([p, l, t, o, s]) => [p, { label: l, type: t, options: o, secret: s }]));
 
 // ---- 扫描用的虚拟目录树（服务机器上的 /media/jav）----

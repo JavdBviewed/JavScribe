@@ -21,6 +21,10 @@ extraResources:
   - from: client/packaging/ffmpeg
     to: .
     filter: ["ffmpeg", "ffmpeg.exe"]
+  # 本地处理核心（PyInstaller 产物；CI/发布前由 python -m PyInstaller jav-scribe-serve.spec 构建）
+  - from: dist
+    to: .
+    filter: ["JavScribeCore.exe", "jav-scribe-core"]
 asar: true
 compression: normal
 # 未签名（本期无证书，Release 文案注明）；签名/公证为后续议题
