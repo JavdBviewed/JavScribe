@@ -2,6 +2,11 @@
 
 **JAV 视频字幕自动生成** — 日文识别、翻译、字幕写回，全部在本机桌面应用里完成。
 
+## 最新版下载
+
+<!-- release-latest:client -->
+🖥️ **JavScribe Client**（桌面客户端）v0.4.0：[Windows 安装包](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-win-x64-setup.exe) · [Windows 便携版](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-win-x64-portable.exe) · [Linux AppImage](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-linux-x64.AppImage) · [Linux deb](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client_0.4.0_amd64.deb) · [全部资产](https://github.com/JavdBviewed/JavScribe/releases/tag/client-v0.4.0)
+
 ## 形态
 
 - **一个桌面应用**（Electron 外壳 + 内置本地处理核心 `JavScribeCore`）：扫描/监听本机目录、ffmpeg 提取音轨、任务队列、字幕整理与写回、本地归档与日志。
