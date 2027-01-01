@@ -137,11 +137,15 @@ def run_moss_task(
         )
         duration_s = float(result.get("duration_s") or 0.0)
         segments = result.get("segments") or []
+        sub_cfg = cfg.get("subtitle") or {}
         moss_cfg = cfg.get("moss") or {}
+        filter_v = sub_cfg.get("filter_vocalisations")
+        if filter_v is None:
+            filter_v = moss_cfg.get("filter_vocalisations", False)
         cues = plan_source_cues(
             segments,
             max_source_chars=32,
-            filter_vocalisations=bool(moss_cfg.get("filter_vocalisations", False)),
+            filter_vocalisations=bool(filter_v),
         )
         if not cues:
             raise RuntimeError("未识别到可用的字幕内容（可能是纯音乐/静音）")

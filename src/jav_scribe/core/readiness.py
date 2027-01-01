@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..constants import APP_VERSION
+from . import providers as provider_lib
 
 # 磁盘告警线：模型 ~3.4GB + 推理临时文件，低于 5GB 提醒
 _DISK_WARN_GB = 5.0
@@ -171,10 +172,53 @@ def _check_proxy() -> tuple[dict, Optional[str]]:
     return _item("proxy", "外网代理", "off", "直连（未配置代理）"), None
 
 
+def _check_provider_roles(cfg: dict[str, Any]) -> list[dict]:
+    """单体化链路：检查「模型」里为各用途配置的供应商（不做网络探测）。"""
+    items: list[dict] = []
+    for role, label, required in (
+        (provider_lib.ROLE_TRANSCRIPTION, "转写模型", True),
+        (provider_lib.ROLE_TRANSLATION, "翻译模型", True),
+    ):
+        binding = provider_lib.resolve_role(cfg, role)
+        mode = str((cfg.get("subtitle") or {}).get("output_mode") or "zh").strip().lower()
+        need = required and not (role == provider_lib.ROLE_TRANSLATION and mode == "ja_only")
+        if binding is None:
+            items.append(_item(role, label, "fail" if need else "warn",
+                               "未在「设置 → 模型」里为该用途指定供应商与模型", required=need))
+        else:
+            items.append(_item(role, label, "ok",
+                               f"{binding.model} @ {binding.provider_name or binding.provider_id}（不探测连接）",
+                               required=need))
+    proof = provider_lib.resolve_role(cfg, provider_lib.ROLE_PROOFREAD)
+    if proof is None:
+        items.append(_item("proofread", "校对模型（可选）", "off", "未启用"))
+    else:
+        items.append(_item("proofread", "校对模型（可选）", "ok",
+                           f"{proof.model} @ {proof.provider_name or proof.provider_id}（不探测连接）"))
+    return items
+
+
 def build_readiness_report(cfg: dict[str, Any]) -> dict[str, Any]:
     """汇总各组件状态。cfg = 活动 profile 段（与 /health 同口径）。"""
     proxy_item, proxy = _check_proxy()
     engine = str((cfg.get("infer") or {}).get("engine") or "chickenrice").strip().lower()
+    if provider_lib.resolve_role(cfg, provider_lib.ROLE_TRANSCRIPTION) is not None:
+        items = [
+            *_check_provider_roles(cfg),
+            _check_ffmpeg(cfg),
+            _check_disk(cfg),
+            _check_watch(cfg),
+            proxy_item,
+        ]
+        ready = all(it["status"] == "ok" for it in items if it["required"])
+        return {
+            "ok": True,
+            "ready": ready,
+            "version": APP_VERSION,
+            "device": "provider",
+            "proxy": _mask_proxy(proxy) if proxy else None,
+            "items": items,
+        }
     if engine == "moss":
         # MOSS 链路不依赖 ChickenRice 的模型/VAD/特征文件；内核只走 CUDA
         gpu_item = _check_gpu(cfg)

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from .. import providers as provider_lib
 from .cache import MossCache
 from .chunking import AudioChunkSpec, analyze_wav_energy, plan_chunk_cuts_detailed, plan_wav_chunk_specs
 from .errors import JobCancelledError
@@ -123,6 +125,114 @@ def _resolve_paths(cfg: dict[str, Any]) -> tuple[Path, Path, Path]:
     return runtime_dir, model_path, mmproj_path
 
 
+def _wav_chunk_bytes(wav_path: Path, start_frame: int, end_frame: int) -> bytes:
+    """从 16k 单声道 WAV 里切一段生成独立 WAV 字节流（给转写接口上传用）。"""
+    with wave.open(str(wav_path), "rb") as wf:
+        if wf.getsampwidth() != 2 or wf.getnchannels() != 1 or wf.getframerate() != 16000:
+            raise RuntimeError("转写分块需要 16 kHz 单声道 16-bit WAV")
+        wf.setpos(max(0, int(start_frame)))
+        raw = wf.readframes(max(0, int(end_frame) - int(start_frame)))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        out.writeframes(raw)
+    return buf.getvalue()
+
+
+def _provider_asr_signature(binding: "provider_lib.RoleBinding", *, language: str, prompt: str,
+                            chunk_target_s: float) -> str:
+    payload = {
+        "v": "provider-asr-1",
+        "provider": binding.provider_id,
+        "base_url": provider_lib.api_root(binding.base_url),
+        "model": binding.model,
+        "language": language,
+        "prompt": prompt,
+        "chunk_target_s": float(chunk_target_s),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+
+
+def _transcribe_provider(
+    source: Path,
+    cfg: dict[str, Any],
+    binding: "provider_lib.RoleBinding",
+    *,
+    cache: Optional[MossCache] = None,
+    log: Optional[Callable[[str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+) -> dict[str, Any]:
+    """走 OpenAI 兼容的转写接口：本地解码 → 按停顿分块 → 逐块上传 → 拼回时间轴。"""
+    logf = log or (lambda _s: None)
+    tc = cfg.get("transcribe") or {}
+    chunk_target = float(tc.get("chunk_target_s") or 180)
+    chunk_target = max(30.0, min(600.0, chunk_target))
+    language = str(tc.get("language") or "ja").strip() or "ja"
+    prompt = str(tc.get("prompt") or "").strip()
+    timeout = float((cfg.get("translate") or {}).get("timeout_s") or 300)
+    signature = _provider_asr_signature(binding, language=language, prompt=prompt, chunk_target_s=chunk_target)
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="javscribe-asr-"))
+    wav_path = tmp_dir / "audio16k.wav"
+    try:
+        if on_progress:
+            on_progress(0.0, "音轨解码中")
+        decode_to_wav(source, wav_path, cancel_check=cancel_check, log=logf)
+        _check_cancel(cancel_check)
+
+        profile = analyze_wav_energy(wav_path)
+        duration_s = float(profile.duration_s)
+        if duration_s <= 0:
+            raise RuntimeError("音轨时长异常（0 秒）")
+        spans = plan_chunk_cuts_detailed(
+            profile.pause_runs, duration_s, max_s=chunk_target,
+            rms=profile.rms, frame_s=profile.frame_s,
+        )
+        specs = plan_wav_chunk_specs(
+            wav_path, [(s.start_s, s.end_s) for s in spans],
+            cut_kinds=[s.cut_kind for s in spans],
+        )
+        if not specs:
+            return {"segments": [], "duration_s": duration_s}
+        logf(f"[asr] 时长 {duration_s:.1f}s，分 {len(specs)} 块发给 {binding.provider_name or binding.provider_id} / {binding.model}")
+
+        all_segments: list[dict[str, Any]] = []
+        total = len(specs)
+        for pos, spec in enumerate(specs, 1):
+            _check_cancel(cancel_check)
+            if on_progress:
+                on_progress(spec.start_s / max(1.0, duration_s), f"转写中 {spec.start_s:.0f}s / {duration_s:.0f}s")
+            cached = cache.asr_get(signature, spec.pcm_sha256) if cache is not None else None
+            if cached is not None:
+                local_segments = cached
+                logf(f"[asr] 分块 {pos}/{total} 命中缓存（{spec.start_s:.0f}s~{spec.end_s:.0f}s）")
+            else:
+                chunk = _wav_chunk_bytes(wav_path, int(spec.start_frame or 0), int(spec.end_frame or 0))
+                local_segments = provider_lib.transcribe_audio(
+                    binding, chunk,
+                    filename=f"chunk-{pos:03d}.wav", language=language, prompt=prompt, timeout=timeout,
+                )
+                if cache is not None:
+                    cache.asr_put(signature, spec.pcm_sha256, local_segments)
+                logf(f"[asr] 分块 {pos}/{total} 完成（{spec.start_s:.0f}s~{spec.end_s:.0f}s，{len(local_segments)} 段）")
+            for seg in local_segments:
+                all_segments.append({
+                    "start": round(float(seg["start"]) + spec.start_s, 4),
+                    "end": round(float(seg["end"]) + spec.start_s, 4),
+                    "speaker": str(seg.get("speaker") or ""),
+                    "text": str(seg.get("text") or ""),
+                })
+        all_segments.sort(key=lambda s: (s["start"], s["end"]))
+        if on_progress:
+            on_progress(1.0, "转写完成")
+        return {"segments": all_segments, "duration_s": duration_s}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def transcribe_file(
     source: Path,
     cfg: dict[str, Any],
@@ -132,8 +242,17 @@ def transcribe_file(
     cancel_check: Optional[Callable[[], bool]] = None,
     on_progress: Optional[Callable[[float, str], None]] = None,
 ) -> dict[str, Any]:
-    """对一个音频/视频文件跑完整识别，返回 {segments, duration_s}。"""
+    """对一个音频/视频文件跑完整识别，返回 {segments, duration_s}。
+
+    配置了「转写」供应商时走 OpenAI 兼容接口；否则沿用旧的本地 MOSS 内核。
+    """
     logf = log or (lambda _s: None)
+    binding = provider_lib.resolve_role(cfg, provider_lib.ROLE_TRANSCRIPTION)
+    if binding is not None:
+        return _transcribe_provider(
+            source, cfg, binding, cache=cache, log=logf,
+            cancel_check=cancel_check, on_progress=on_progress,
+        )
     moss = cfg.get("moss") or {}
     runtime_dir, model_path, mmproj_path = _resolve_paths(cfg)
     prompt_override = str(moss.get("prompt") or "")

@@ -36,6 +36,7 @@ from .finalize import conflict_policy, existing_lang_sub, finalize_one
 from .subprobe import probe_embedded_subs, should_skip_embedded
 from .log_parser import LogParser
 from .polish import PolishConfig, polish_srt
+from . import providers as provider_lib
 from .model_pool import ModelPool
 from .proc_runner import ProcRunner
 from .vram import gpu_free_vram_gb
@@ -201,7 +202,9 @@ class Engine:
 
     @property
     def engine_kind(self) -> str:
-        """识别引擎：chickenrice（现状默认）或 moss（MOSS 识别 + 独立翻译）。"""
+        """识别链路：配置了「转写」供应商时走通用链路，否则沿用旧引擎设置。"""
+        if provider_lib.resolve_role(self.cfg, provider_lib.ROLE_TRANSCRIPTION) is not None:
+            return "moss"
         raw = str((self.cfg.get("infer") or {}).get("engine") or "chickenrice").strip().lower()
         return raw if raw in ("chickenrice", "moss") else "chickenrice"
 
@@ -1634,9 +1637,19 @@ class Engine:
     # ------------------------------------------------------------------
     def _polish_job(self, job: Job) -> None:
         pol = self.cfg.get("polish", {})
-        if not pol.get("enabled"):
+        role = provider_lib.resolve_role(self.cfg, provider_lib.ROLE_PROOFREAD)
+        if role is not None:
+            cfg = PolishConfig(
+                base_url=role.api_root,
+                api_key=role.api_key,
+                model=role.model,
+                batch_lines=int(pol.get("batch_lines", 60)),
+                timeout_s=int(pol.get("timeout_s", 600)),
+            )
+        elif pol.get("enabled"):
+            cfg = PolishConfig.from_dict(pol)
+        else:
             return
-        cfg = PolishConfig.from_dict(pol)
         for t in job.files:
             if t.status != TaskStatus.DONE:
                 continue

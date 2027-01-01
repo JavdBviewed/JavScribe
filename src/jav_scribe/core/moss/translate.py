@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .. import providers as provider_lib
+
 LOCAL_BATCH_DELIMITER = "###"
 LOCAL_SCENE_GAP_S = 15.0
 DEFAULT_TARGET_LANG = "简体中文"
@@ -123,8 +125,18 @@ class TranslateSettings:
             except (TypeError, ValueError):
                 return default
 
+        backend = (s("backend", "llamacpp") or "llamacpp").lower()
+        base_url = s("openai.base_url")
+        api_key = s("openai.api_key") or os.environ.get("JAVSCRIBE_LLM_API_KEY", "").strip()
+        model = s("openai.model")
+        role = provider_lib.resolve_role(cfg, provider_lib.ROLE_TRANSLATION)
+        if role is not None:
+            backend = "openai"
+            base_url = role.api_root
+            api_key = role.api_key
+            model = role.model
         return cls(
-            backend=(s("backend", "llamacpp") or "llamacpp").lower(),
+            backend=backend,
             target_lang=s("target_lang", DEFAULT_TARGET_LANG) or DEFAULT_TARGET_LANG,
             style=s("style"),
             glossary=str(t.get("glossary") or ""),
@@ -132,9 +144,9 @@ class TranslateSettings:
             term_female=s("term_female"),
             timeout_s=max(5, i("timeout_s", 300)),
             cache_enabled=bool(t.get("cache_enabled", True)),
-            base_url=s("openai.base_url"),
-            api_key=s("openai.api_key") or os.environ.get("JAVSCRIBE_LLM_API_KEY", "").strip(),
-            model=s("openai.model"),
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
             api_batch_size=max(1, min(200, i("openai.batch_size", 40))),
             api_json_schema=bool(t.get("openai.json_schema", True)),
             server_path=s("llamacpp.server_path") or os.environ.get("JAVSCRIBE_LLAMA_SERVER", "").strip(),

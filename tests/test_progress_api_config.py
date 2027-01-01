@@ -147,8 +147,8 @@ def test_auth_and_masking() -> None:
             code, body = _http("GET", base + "/config", key="k1")
             assert code == 200 and body["ok"] and body["profile"] == "server", (code, body)
             items = {i["path"]: i for i in body["items"]}
-            # 34 项既有配置 + MOSS/翻译相关新增项（共 65 项）
-            assert len(items) == 65, len(items)
+            # 34 项既有配置 + MOSS/翻译/供应商相关新增项（共 69 项）
+            assert len(items) == 69, len(items)
             assert items["subtitle.lang_tag"]["value"] == "zh"
             assert items["infer.device"]["options"] == ["auto", "cpu", "cuda"]
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]

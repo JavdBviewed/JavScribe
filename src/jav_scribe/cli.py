@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .config import config_file_path, load_config
+from .config import config_file_path, ensure_config_file, load_config
 from .constants import APP_VERSION, CONFIG_DIR_NAME, DEFAULT_PROGRESS_PORT, REMOTE_AUDIO_KBITRATE
 
 
@@ -181,7 +181,7 @@ def cmd_serve(args) -> int:
         port=port,
         profile=profile,
         inbox_dir=inbox_dir,
-        config_path=config_file_path(args.config),
+        config_path=ensure_config_file(args.config, profile),
     )
     http.start()
     watcher.start()

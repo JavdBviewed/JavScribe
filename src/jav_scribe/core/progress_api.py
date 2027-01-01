@@ -55,6 +55,7 @@ import re
 import threading
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -65,6 +66,7 @@ from . import scan as scanlib
 from . import metrics as metricslib
 from . import readiness as readinesslib
 from . import subprobe
+from . import providers as provider_lib
 from .request_index import RequestIndex, TOKEN_RE
 
 if TYPE_CHECKING:
@@ -114,6 +116,7 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("subtitle.marker", "字幕写入 JavScribe 指纹", "bool", None, False),
     ("subtitle.output_mode", "字幕输出（MOSS 引擎）", "enum", ["zh", "ja_only", "bilingual"], False),
     ("subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], False),
+    ("subtitle.filter_vocalisations", "过滤纯喘息 / 语气词", "bool", None, False),
     # —— 推理引擎 ——
     ("infer.device", "推理设备", "enum", ["auto", "cpu", "cuda"], False),
     ("infer.model", "字幕模型", "string", None, False),
@@ -136,6 +139,10 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("moss.gpu_device", "MOSS GPU 编号", "int", None, False),
     ("moss.max_new_tokens", "单块最大输出 token（0=自动）", "int", None, False),
     ("moss.filter_vocalisations", "过滤纯喘息/语气词", "bool", None, False),
+    # —— 转写供应商调用参数 ——
+    ("transcribe.chunk_target_s", "长音频分块上限（秒）", "int", None, False),
+    ("transcribe.language", "转写语言", "string", None, False),
+    ("transcribe.prompt", "转写提示词", "string", None, False),
     # —— 独立翻译（MOSS 链路）——
     ("translate.backend", "翻译后端", "enum", ["llamacpp", "openai"], False),
     ("translate.target_lang", "目标语言", "string", None, False),
@@ -329,6 +336,8 @@ def validate_config_updates(values: dict[str, Any]) -> list[tuple[str, str, Any]
                 raise ConfigError(f"{path} 需在 5 ~ 3600 之间")
             if path == "moss.chunk_target_s" and not (30 <= value <= 600):
                 raise ConfigError(f"{path} 需在 30 ~ 600 之间")
+            if path == "transcribe.chunk_target_s" and not (30 <= value <= 600):
+                raise ConfigError(f"{path} 需在 30 ~ 600 之间")
             if path == "moss.n_ctx" and not (2048 <= value <= 131072):
                 raise ConfigError(f"{path} 需在 2048 ~ 131072 之间")
             if path == "moss.gpu_device" and value > 32:
@@ -386,8 +395,10 @@ def validate_config_updates(values: dict[str, Any]) -> list[tuple[str, str, Any]
             # 多行文本（术语表/提示词/风格）与路径给更长的上限
             if path == "translate.glossary":
                 max_len = 4000
-            elif path == "moss.prompt":
+            elif path in ("moss.prompt", "transcribe.prompt"):
                 max_len = 1000
+            elif path == "transcribe.language":
+                max_len = 16
             elif path == "translate.style":
                 max_len = 600
             elif path.endswith("_dir") or path.endswith("_path") or path.endswith("base_url"):
@@ -458,6 +469,50 @@ def persist_config_updates(
             sec = {}
             target[section] = sec
         sec[key] = value
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(config_path)
+
+
+def mask_provider(p: dict[str, Any]) -> dict[str, Any]:
+    key = str(p.get("api_key") or "")
+    return {
+        "id": str(p.get("id") or ""),
+        "name": str(p.get("name") or ""),
+        "base_url": str(p.get("base_url") or ""),
+        "api_key": "***" if key else "",
+        "has_key": bool(key),
+    }
+
+
+def providers_view(cfg: dict[str, Any]) -> dict[str, Any]:
+    """供应商列表（Key 掩码）+ 三个用途的绑定，供设置页使用。"""
+    raw_roles = cfg.get("roles") or {}
+    roles: dict[str, dict[str, str]] = {}
+    for role in provider_lib.ROLES:
+        r = raw_roles.get(role) or {}
+        roles[role] = {
+            "provider": str(r.get("provider") or ""),
+            "model": str(r.get("model") or ""),
+        }
+    return {
+        "providers": [mask_provider(p) for p in provider_lib.providers(cfg)],
+        "roles": roles,
+    }
+
+
+def persist_sections(config_path: Path, profile: str, sections: dict[str, Any]) -> None:
+    """整段写回配置（providers 列表 / roles 对象等不能按标量路径更新的项）。"""
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ConfigError("配置文件结构异常（顶层不是对象）")
+    profiles = raw.get("profiles")
+    if isinstance(profiles, dict) and profile in profiles and isinstance(profiles[profile], dict):
+        target = profiles[profile]
+    else:
+        target = raw
+    for key, value in sections.items():
+        target[key] = value
     tmp = config_path.with_name(config_path.name + ".tmp")
     tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(config_path)
@@ -652,6 +707,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"ok": True, "profile": self.profile, "items": build_config_view(self.engine.cfg)})
             return
+        if len(parts) == 1 and parts[0] == "providers":
+            self._send(200, {"ok": True, **providers_view(self.engine.cfg)})
+            return
         if len(parts) == 1 and parts[0] == "scan":
             if not self._check_api_key():
                 return
@@ -723,6 +781,121 @@ class _Handler(BaseHTTPRequestHandler):
     # -- POST /jobs/<id>/retry + /scan/submit ---------------------------------
     def do_POST(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
+        if len(parts) == 1 and parts[0] == "providers":
+            body = self._read_json_body()
+            if body is None:
+                return
+            cfg = self.engine.cfg
+            plist = [dict(p) for p in provider_lib.providers(cfg)]
+            pid = str(body.get("id") or "").strip()
+            name = str(body.get("name") or "").strip()
+            base_url = str(body.get("base_url") or "").strip().rstrip("/")
+            api_key = body.get("api_key")
+            if not name:
+                self._send(400, {"ok": False, "error": "请填写供应商名称"})
+                return
+            if len(name) > 60:
+                self._send(400, {"ok": False, "error": "供应商名称过长（≤60 字符）"})
+                return
+            if not re.match(r"^https?://[^\s]+$", base_url):
+                self._send(400, {"ok": False, "error": "接口地址需要以 http:// 或 https:// 开头"})
+                return
+            if len(base_url) > 1024:
+                self._send(400, {"ok": False, "error": "接口地址过长（≤1024 字符）"})
+                return
+            if isinstance(api_key, str) and len(api_key) > 512:
+                self._send(400, {"ok": False, "error": "API Key 过长（≤512 字符）"})
+                return
+            existing = None
+            if pid:
+                existing = next((p for p in plist if str(p.get("id") or "") == pid), None)
+                if existing is None:
+                    self._send(404, {"ok": False, "error": "供应商不存在"})
+                    return
+            if existing is not None:
+                existing["name"] = name
+                existing["base_url"] = base_url
+                if isinstance(api_key, str) and api_key.strip():
+                    existing["api_key"] = api_key.strip()
+                item = existing
+            else:
+                item = {
+                    "id": "p_" + uuid.uuid4().hex[:10],
+                    "name": name,
+                    "base_url": base_url,
+                    "api_key": str(api_key or "").strip(),
+                }
+                plist.append(item)
+            try:
+                if self.config_path is None or not self.config_path.is_file():
+                    self._send(500, {"ok": False, "error": "未找到配置文件，无法保存供应商"})
+                    return
+                persist_sections(self.config_path, self.profile, {"providers": plist})
+            except (OSError, ConfigError, json.JSONDecodeError) as ex:
+                self._send(500, {"ok": False, "error": f"写入配置文件失败: {ex}"})
+                return
+            cfg["providers"] = plist
+            self._send(200, {"ok": True, "provider": mask_provider(item), **providers_view(cfg)})
+            return
+        if len(parts) == 2 and parts[0] == "providers" and parts[1] == "test":
+            body = self._read_json_body()
+            if body is None:
+                return
+            cfg = self.engine.cfg
+            pid = str(body.get("id") or "").strip()
+            existing = provider_lib.find_provider(cfg, pid) if pid else None
+            if pid and existing is None:
+                self._send(404, {"ok": False, "error": "供应商不存在"})
+                return
+            candidate = dict(existing or {})
+            if str(body.get("base_url") or "").strip():
+                candidate["base_url"] = str(body.get("base_url") or "").strip()
+            key_in = body.get("api_key")
+            if isinstance(key_in, str) and key_in.strip():
+                candidate["api_key"] = key_in.strip()
+            if str(body.get("name") or "").strip():
+                candidate["name"] = str(body.get("name") or "").strip()
+            if not str(candidate.get("base_url") or "").strip():
+                self._send(400, {"ok": False, "error": "请填写接口地址"})
+                return
+            try:
+                result = provider_lib.test_provider(candidate, timeout=15)
+            except provider_lib.ProviderError as ex:
+                self._send(200, {"ok": False, "error": str(ex)})
+                return
+            self._send(200, {"ok": True, **result})
+            return
+        if len(parts) == 2 and parts[0] == "providers" and parts[1] == "delete":
+            body = self._read_json_body()
+            if body is None:
+                return
+            pid = str(body.get("id") or "").strip()
+            if not pid:
+                self._send(400, {"ok": False, "error": "缺少供应商 id"})
+                return
+            cfg = self.engine.cfg
+            plist = [dict(p) for p in provider_lib.providers(cfg) if str(p.get("id") or "") != pid]
+            raw_roles = cfg.get("roles") or {}
+            roles: dict[str, dict[str, str]] = {}
+            for role in provider_lib.ROLES:
+                r = raw_roles.get(role) or {}
+                rp = str(r.get("provider") or "")
+                rm = str(r.get("model") or "")
+                if rp == pid:
+                    rp, rm = "", ""
+                roles[role] = {"provider": rp, "model": rm}
+            try:
+                if self.config_path is None or not self.config_path.is_file():
+                    self._send(500, {"ok": False, "error": "未找到配置文件，无法删除供应商"})
+                    return
+                persist_sections(self.config_path, self.profile, {"providers": plist, "roles": roles})
+            except (OSError, ConfigError, json.JSONDecodeError) as ex:
+                self._send(500, {"ok": False, "error": f"写入配置文件失败: {ex}"})
+                return
+            cfg["providers"] = plist
+            cfg["roles"] = roles
+            self._send(200, {"ok": True, **providers_view(cfg)})
+            return
         if len(parts) == 2 and parts[0] == "scan" and parts[1] == "submit":
             if not self._check_api_key():
                 return
@@ -845,6 +1018,42 @@ class _Handler(BaseHTTPRequestHandler):
     # -- PUT /upload ------------------------------------------------------
     def do_PUT(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
+        if len(parts) == 1 and parts[0] == "roles":
+            body = self._read_json_body()
+            if body is None:
+                return
+            incoming = body.get("roles")
+            if not isinstance(incoming, dict):
+                self._send(400, {"ok": False, "error": "roles 必须是对象"})
+                return
+            cfg = self.engine.cfg
+            existing = cfg.get("roles") or {}
+            merged: dict[str, dict[str, str]] = {}
+            for role in provider_lib.ROLES:
+                src = incoming.get(role, existing.get(role) or {})
+                if not isinstance(src, dict):
+                    self._send(400, {"ok": False, "error": f"{role} 格式不正确"})
+                    return
+                rp = str(src.get("provider") or "").strip()
+                rm = str(src.get("model") or "").strip()
+                if len(rm) > 200:
+                    self._send(400, {"ok": False, "error": "模型名过长（≤200 字符）"})
+                    return
+                if rp and provider_lib.find_provider(cfg, rp) is None:
+                    self._send(400, {"ok": False, "error": f"供应商不存在: {rp}"})
+                    return
+                merged[role] = {"provider": rp, "model": rm}
+            try:
+                if self.config_path is None or not self.config_path.is_file():
+                    self._send(500, {"ok": False, "error": "未找到配置文件，无法保存用途"})
+                    return
+                persist_sections(self.config_path, self.profile, {"roles": merged})
+            except (OSError, ConfigError, json.JSONDecodeError) as ex:
+                self._send(500, {"ok": False, "error": f"写入配置文件失败: {ex}"})
+                return
+            cfg["roles"] = merged
+            self._send(200, {"ok": True, "roles": merged})
+            return
         if len(parts) == 1 and parts[0] == "config":
             if not self._check_api_key():
                 return

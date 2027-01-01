@@ -26,6 +26,20 @@ from ..constants import (
 )
 
 DEFAULTS: dict[str, Any] = {
+    # 模型供应商（OpenAI 兼容接口）。单体化后应用不再内置模型推理，
+    # 所有用途都通过这里配置的供应商调用。
+    "providers": [],
+    "roles": {
+        "transcription": {"provider": "", "model": ""},
+        "translation": {"provider": "", "model": ""},
+        "proofread": {"provider": "", "model": ""},
+    },
+    # 转写供应商调用参数（长音频按停顿分块后逐块上传）
+    "transcribe": {
+        "chunk_target_s": 180,
+        "language": "ja",
+        "prompt": "",
+    },
     "infer": {
         # 识别引擎：chickenrice = 现有一步链路（默认）；moss = MOSS 识别 + 独立翻译
         "engine": "chickenrice",
@@ -65,6 +79,8 @@ DEFAULTS: dict[str, Any] = {
         "output_mode": "zh",
         # 目标已存在：auto=沿用 skip_if_exists/overwrite（旧行为）/ skip / overwrite / rename（另存）
         "conflict": "auto",
+        # 排版前过滤连续纯喘息/语气词（只影响字幕内容，不改时间轴）
+        "filter_vocalisations": False,
     },
     # MOSS 识别（weights 与 llama.cpp 运行库由服务端管理员自行放置）
     "moss": {
@@ -169,6 +185,22 @@ def config_file_path(explicit: str | None) -> Path | None:
         if c.is_file():
             return c
     return None
+
+
+def ensure_config_file(explicit: str | None, profile: str | None) -> Path:
+    """返回实际可写的配置文件路径；文件不存在时创建一个最小配置骨架。"""
+    p = config_file_path(explicit)
+    if p is not None:
+        return p
+    path = Path(explicit).expanduser() if explicit else Path.home() / CONFIG_DIR_NAME / CONFIG_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        name = profile or "default"
+        path.write_text(
+            json.dumps({"profile": name, "profiles": {name: {}}}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    return path
 
 
 def load_config(
