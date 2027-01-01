@@ -1228,8 +1228,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     } catch (_e) { /* 网络抖动：保留上一次渲染 */ }
     watchPump(); // watch 队列安全网：漏触发的消费在 5s 内自愈
     pumpDispatch(); // S4：任务终态/在途变化可能释出 cap 槽 → 重触发排队派发
-    if (platform.kind === "web") void refreshUpdateWeb();
-    else void refreshServeLatest(); // 桌面端：服务端新版本提示（GitHub Release 对比，静默降级）
   }
 
   // ---------- 服务端最新版本（桌面端 main 进程拉 GitHub；web 形态由 /api/update 提供） ----------

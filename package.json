@@ -18,7 +18,7 @@
     "build:release:linux": "pnpm build:desktop && pnpm build:core && electron-builder --linux",
     "build:release:win": "pnpm build:desktop && pnpm build:core && electron-builder --win",
     "check:version": "node scripts/check-version.mjs",
-    "build:core": "python -m PyInstaller --noconfirm --clean jav-scribe-serve.spec"
+    "build:core": "pyinstaller --noconfirm --clean jav-scribe-serve.spec"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
