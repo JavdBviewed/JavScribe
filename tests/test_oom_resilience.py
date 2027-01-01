@@ -5,7 +5,6 @@
 - B：已有在跑进程时查 nvidia-smi 空闲显存，低于 infer.vram_per_instance_gb（默认 12）
   新任务留 pending；无 nvidia-smi 降级不阻断
 - C：OOM 失败自动重排 PENDING 一次（auto_retries 上限 1，防循环；取消/停止/挂起不重试）
-- D：docker/chickenrice-patches/log-concurrent-safe.patch 修 latest.log 并发互截
 
 Run: python3 tests/test_oom_resilience.py  （或随 pytest 收集）
 """
@@ -399,33 +398,6 @@ def test_gpu_free_vram_parses(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", f"{bad_smi}{os.pathsep}{os.environ['PATH']}")
     assert gpu_free_vram_gb() is None
     print("  test_gpu_free_vram_parses OK")
-
-
-# ---------------------------------------------------------------------------
-# D：chickenrice 日志并发安全补丁
-# ---------------------------------------------------------------------------
-
-def test_patch_d() -> None:
-    """log-concurrent-safe.patch：存在、改 mode='a' + 每进程 latest-<pid>.log；
-    CHICKENRICE_V19_DIR 提供时对钉版源 git apply --check（Docker 构建强制同验）。"""
-    patch = REPO / "docker" / "chickenrice-patches" / "log-concurrent-safe.patch"
-    assert patch.exists(), "缺 docker/chickenrice-patches/log-concurrent-safe.patch"
-    body = patch.read_text(encoding="utf-8")
-    assert 'mode="a"' in body, "shared latest.log 须改为追加模式"
-    assert "os.getpid()" in body, "须新增每进程 latest-<pid>.log"
-    assert "a/src/faster_whisper_transwithai_chickenrice/infer.py" in body
-    v19 = os.environ.get("CHICKENRICE_V19_DIR")
-    if not v19:
-        print("  test_patch_d OK (CHICKENRICE_V19_DIR 未设，apply 校验留给 Docker 构建)")
-        return
-    import subprocess
-    for p in sorted((REPO / "docker" / "chickenrice-patches").glob("*.patch")):
-        r = subprocess.run(
-            ["git", "apply", "--check", "-p1", str(p)], cwd=v19,
-            capture_output=True, text=True,
-        )
-        assert r.returncode == 0, f"{p.name} 对 {v19} 校验失败: {r.stderr}"
-    print("  test_patch_d OK")
 
 
 def main() -> None:

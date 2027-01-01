@@ -5,7 +5,7 @@
 // 与 web 的两点差异（均为修正，不影响 UI 契约）：
 //   - MAX_BYTES=Infinity（无 wasm 线性内存上限，任意大小本机提取）
 //   - 裸回调形式的 opts 被正确读取（web 一期怪癖：函数形式读不到 onProgress）
-import type { ExtractHooks, ExtractOpts, JavExtractAPI } from "../ui/extract";
+import type { ExtractHooks, ExtractOpts, JavExtractAPI } from "../core/extract-types";
 import type { JavDesktop } from "../core/desktop-bridge";
 import { CLIENT_CFG_DEFAULTS, createPool, ExtractAbortError } from "../core/concurrency";
 import { diskKeyOf } from "../core/disk-key";

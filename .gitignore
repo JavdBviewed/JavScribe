@@ -27,7 +27,7 @@ config/*-local.json
 .env.*
 
 # ---------- 运行时产物 ----------
-# 根 uv.lock = serve 本地 venv 产物（web/uv.lock 受版本管理，不受此影响）
+# 根 uv.lock = 本地 venv 产物
 /uv.lock
 
 *.opus
@@ -44,8 +44,6 @@ logs/
 *.ts
 !client/**/*.ts
 !scripts/**/*.ts
-!vite.config.ts
-!playwright.config.ts
 !vite.desktop.config.ts
 !playwright.desktop.config.ts
 !playwright.audit.config.ts
@@ -93,6 +91,3 @@ client/packaging/ffmpeg/
 # electron-builder 产物目录
 release/
 
-# ---------- 部署机本地构建配置（永不进仓库） ----------
-web/docker/Dockerfile.134
-web/docker/docker-compose.override.yml

@@ -89,14 +89,10 @@ const REWRITES = [
    "自动：小文件（≤1.6GB）在本机提音轨、只传音频；大文件或本地提取失败时改传整片，由所选服务提取。本机提取用系统 ffmpeg（未安装或提取失败时可改用「整片直传字幕服务」）。"],
   ['用上方表单添加，或用环境变量 <span class="mono">JAV_ENGINES="名称=URL"</span> 预置',
    '用上方表单添加，或用环境变量 <span class="mono">JAVSCRIBE_ENGINES="名称=URL"</span> 预置'],
-  ["<script src=\"/lib/ffmpeg.js\"></script>\n", ""],
   // demo 试听：web 形态 /demo/ 由 publicDir(vendor) 提供；桌面 publicDir 关闭，
   // 绝对路径在 file:// 下解析到磁盘根必 404 → 改相对路径 + 构建后补拷 vendor/demo
   ["<audio id=\"demo-audio\" preload=\"auto\" src=\"/demo/ja-hello.mp3\"></audio>",
    "<audio id=\"demo-audio\" preload=\"auto\" src=\"./demo/ja-hello.mp3\"></audio>"],
-  // 临时 html 位于 client/（比 client/ui/ 高一层），入口相对路径随之变化
-  ['<script type="module" src="../web-entry/main.ts"></script>',
-   '<script type="module" src="./desktop-entry/main.ts"></script>'],
 ];
 
 function rewriteHtml() {
