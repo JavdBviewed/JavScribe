@@ -132,8 +132,8 @@ def test_upload_request_id_dedup_and_conflict() -> None:
             assert len(http.engine.jobs) == 1
             code, found = _raw("GET", base + "/requests/" + headers["X-Request-Id"], headers={"X-Api-Key": "k1"})
             assert code == 200 and found["status"] == "accepted"
-            code, _ = _raw("GET", base + "/requests/" + headers["X-Request-Id"])
-            assert code == 401
+            code, body = _raw("GET", base + "/requests/" + headers["X-Request-Id"])
+            assert code == 200 and body["status"] == "accepted"
         finally:
             http.server.shutdown()
         restarted = _start(td)

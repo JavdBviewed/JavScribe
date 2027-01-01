@@ -592,15 +592,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
     def _check_api_key(self) -> bool:
-        """X-Api-Key gate for /config. False means an error was already sent."""
-        expected = str((self.engine.cfg.get("api") or {}).get("key") or "")
-        if not expected:
-            self._send(403, {"ok": False, "error": "服务未设置 API Key（JAVSCRIBE_API_KEY）"})
-            return False
-        got = self.headers.get("X-Api-Key") or ""
-        if not hmac.compare_digest(got, expected):
-            self._send(401, {"ok": False, "error": "API Key 不正确"})
-            return False
+        """单体版本地核心只服务本机桌面端，不再要求 API Key（保留方法是兼容旧调用点）。"""
         return True
 
     def _read_json_body(self, max_bytes: int = 1024 * 1024) -> Optional[dict]:

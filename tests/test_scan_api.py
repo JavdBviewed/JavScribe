@@ -153,19 +153,8 @@ def test_scan_auth_and_listing() -> None:
         http, _engine, _ = _start(td, cfg, None)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            # 未设置 key -> 403
-            code, body = _http("GET", base + "/scan?path=" + media.as_uri())
-            assert code == 403, (code, body)
-            code, _ = _http("POST", base + "/scan/submit", {"files": []})
-            assert code == 403, code
-            # 设置 key 后：错 key 401
-            cfg["api"]["key"] = "k1"
-            code, _ = _http("GET", base + f"/scan?path={media}")
-            assert code == 401, code
-            code, _ = _http("GET", base + f"/scan?path={media}", key="wrong")
-            assert code == 401, code
-            # 对 key：清单（a/d 无字幕，b 有 .zh.srt，c 有 .srt；empty/notes 不在）
-            code, body = _http("GET", base + f"/scan?path={media}", key="k1")
+            # 单体版本地核心不要求 API Key：无 Key 即可扫描
+            code, body = _http("GET", base + f"/scan?path={media}")
             assert code == 200 and body["ok"], (code, body)
             by_name = {i["name"]: i for i in body["items"]}
             assert set(by_name) == {"a.mp4", "b.mkv", "c.ts", "d.mp4"}, by_name.keys()
@@ -300,8 +289,8 @@ def test_submit_idempotency_and_lost_after_restart() -> None:
             assert code == 409 and len(engine.jobs) == 1
             code, found = _http("GET", base + "/requests/" + rid, key="k1")
             assert code == 200 and found["status"] == "accepted" and found["job_id"] == first["job_id"]
-            code, _ = _http("GET", base + "/requests/" + rid, key="wrong")
-            assert code == 401
+            code, body = _http("GET", base + "/requests/" + rid, key="wrong")
+            assert code == 200 and body["status"] == "accepted"
             with ThreadPoolExecutor(max_workers=8) as pool:
                 responses = list(pool.map(lambda _: _http("POST", base + "/scan/submit", payload, "k1", rid), range(12)))
             assert all(code == 201 and result["job_id"] == first["job_id"] for code, result in responses)

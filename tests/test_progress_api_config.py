@@ -129,27 +129,25 @@ def test_auth_and_masking() -> None:
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            # 未设置 key -> 403
+            # 单体版本地核心不再要求 API Key：没配 key 也能读写配置
             code, body = _http("GET", base + "/config")
-            assert code == 403 and not body["ok"], (code, body)
-            code, _ = _http("PUT", base + "/config", {"values": {"subtitle.lang_tag": "ja"}})
-            assert code == 403, code
+            assert code == 200 and body["ok"] and body["profile"] == "server", (code, body)
+            code, body = _http("PUT", base + "/config", {"values": {"subtitle.lang_tag": "ja"}})
+            assert code == 200 and body["ok"], (code, body)
             # 其余端点维持无鉴权
             code, body = _http("GET", base + "/health")
             assert code == 200 and body["ok"], (code, body)
             assert body["stats"] == {"done": 0, "skipped": 0, "failed": 0}, body.get("stats")
-            # 设置 key
+            # 配置文件里残留旧 Key 也不影响访问
             cfg["api"]["key"] = "k1"
-            code, _ = _http("GET", base + "/config")
-            assert code == 401, code
-            code, _ = _http("GET", base + "/config", key="wrong")
-            assert code == 401, code
+            code, body = _http("GET", base + "/config", key="wrong")
+            assert code == 200 and body["ok"], (code, body)
             code, body = _http("GET", base + "/config", key="k1")
             assert code == 200 and body["ok"] and body["profile"] == "server", (code, body)
             items = {i["path"]: i for i in body["items"]}
             # 34 项既有配置 + MOSS/翻译/供应商相关新增项（共 69 项）
             assert len(items) == 69, len(items)
-            assert items["subtitle.lang_tag"]["value"] == "zh"
+            assert items["subtitle.lang_tag"]["value"] == "ja"
             assert items["infer.device"]["options"] == ["auto", "cpu", "cuda"]
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]
             assert items["subtitle.skip_embedded"]["value"] in ("off", "target", "any")
