@@ -81,7 +81,6 @@ test("watch 全链路：新视频 → 候选 → 自动派发 → done → srt �
   await slowJobs(request);
   const dir = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(dir, "video-a.mp4"));
-  await page.selectOption("#engine-select", "mock");
 
   const r = await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
   expect(r.ok).toBe(true);
@@ -110,7 +109,6 @@ test("同 stem 已有字幕：永不派发；删除字幕后变为候选并派�
   const dir = tmpWatchDir();
   copyFileSync(fx("folder/video-c.mp4"), join(dir, "video-c.mp4"));
   writeFileSync(join(dir, "video-c.zh.srt"), "1\n00:00:00,000 --> 00:00:01,000\n旧字幕\n");
-  await page.selectOption("#engine-select", "mock");
   await watchSet(page, { enabled: true, path: dir, pollMs: 600 });
   await expect(page.locator("#watch-status", { hasText: "监听中" })).toBeVisible({ timeout: 10_000 });
 
@@ -129,7 +127,6 @@ test("同 stem 已有字幕：永不派发；删除字幕后变为候选并派�
 test("稳定性：轮询中途改写文件 → 稳定后仅派发一次（无重复任务）", async ({ page, request }) => {
   await scanMinSizeZero(page);
   const dir = tmpWatchDir();
-  await page.selectOption("#engine-select", "mock");
   const r = await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
   expect(r.ok).toBe(true);
   await sleep(1_000); // 基线轮询（空目录）
@@ -155,7 +152,6 @@ test("重启：watch 自动恢复 + 已处理视频不重复派发（processed �
   await scanMinSizeZero(page);
   const dir = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(dir, "video-a.mp4"));
-  await page.selectOption("#engine-select", "mock");
   await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
 
   const row = page.locator(".job-row", { has: page.locator(".fn", { hasText: "video-a.mp4" }) });
@@ -186,37 +182,6 @@ test("重启：watch 自动恢复 + 已处理视频不重复派发（processed �
 // ---------------------------------------------------------------------------
 // 交互类
 // ---------------------------------------------------------------------------
-
-test("未选择服务：候选留队列显示「未选择服务」；补选服务后自动消费", async ({ page, request }) => {
-  await scanMinSizeZero(page);
-  const dir = tmpWatchDir();
-  copyFileSync(fx("video-a.mp4"), join(dir, "video-a.mp4"));
-  const del = await page.evaluate(async () => {
-    const r = await (window as any).javDesktop.call("deleteEngine", ["mock"]);
-    return r;
-  });
-  expect(del.ok).toBe(true);
-  await goView(page, "engines");
-  await expect(page.locator("#engines-empty")).toBeVisible({ timeout: 15_000 });
-
-  await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
-  await goView(page, "dispatch");
-  await expect(page.locator("#watch-status", { hasText: "未选择服务" })).toBeVisible({ timeout: 15_000 });
-  await sleep(1_500);
-  expect(await mockJobs(request)).toHaveLength(0); // 排队中，不派发
-
-  const add = await page.evaluate(async ([name, url, key]) => {
-    const r = await (window as any).javDesktop.call("addEngine", [name, url, key]);
-    return r;
-  }, ["mock", MOCK, MOCK_KEY] as [string, string, string]);
-  expect(add.ok).toBe(true);
-  await page.waitForFunction(() => !!document.querySelector('#engine-select option[value="mock"]'), { timeout: 15_000 });
-  await page.selectOption("#engine-select", "mock"); // onchange → 消费泵
-
-  const row = page.locator(".job-row", { has: page.locator(".fn", { hasText: "video-a.mp4" }) });
-  await goView(page, "jobs");
-  await expect(row.locator(".pill.p-done")).toBeVisible({ timeout: 60_000 });
-});
 
 test("UI 操作：添加目录 → 开始监听 → 停止（paths 保留、enabled 落盘）", async ({ page, userData }) => {
   const dir = realpathSync(tmpWatchDir());
@@ -257,7 +222,6 @@ test("迁移：旧 watch.json 单 path 启动后 paths=[path] 且监听照常（
   await page.close();
   const { app: app2, page: page2 } = await relaunch(userData);
   try {
-    await page2.selectOption("#engine-select", "mock");
     const st = await watchState(page2);
     // 旧 path 迁移进 paths（enabled 原样恢复，监听自动起）
     expect(st).toMatchObject({ enabled: true, on: true, path: dir, processed: 0 });

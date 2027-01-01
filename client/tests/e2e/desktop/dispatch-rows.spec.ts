@@ -133,7 +133,6 @@ async function readSampler(page: Page): Promise<Sampler> {
 
 /** 扫描目录 → 全选 3 项 → 提交（serve 400 → 本机提取回退）。调用前须已装 dialog 自动接受。 */
 async function submitScanBatch(page: Page, dir: string): Promise<void> {
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill(dir);
   await page.click("#scan-go");
   await expect(page.locator("#scan-table tbody tr")).toHaveCount(3, { timeout: 20_000 });

@@ -90,7 +90,7 @@ async function waitForLocalEngine(page: import("@playwright/test").Page, name = 
   );
 }
 
-test("A 检测 + 自动拉起：本地核心运行中 + 引擎卡在线", async ({ userData }, testInfo) => {
+test("A 检测 + 自动拉起：本地核心运行中并登记在线", async ({ userData }, testInfo) => {
   const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
   const wrapper = makeWrapper(countFile);
   const app = await launchLS(userData, {
@@ -99,18 +99,10 @@ test("A 检测 + 自动拉起：本地核心运行中 + 引擎卡在线", async 
   });
   try {
     const page = await app.firstWindow();
-    // 状态行 + 引擎卡都在 engines 视图（桌面壳默认 dispatch）
-    await goView(page, "engines");
-    // 状态行：detected → starting → running（客户端 spawn → mock 启动 → health 就绪）
-    await page.locator("#local-serve-status.show").waitFor({ timeout: 30_000 });
-    await expect(page.locator("#local-serve-status-text")).toContainText("运行中");
-    await expect(page.locator("#local-serve-status-text")).toContainText(`127.0.0.1:${PORT_A}`);
-    await expect(page.locator("#local-serve-status-text")).toContainText("已登记为「本地核心」");
-    await expect(page.locator("#local-serve-hint")).toBeHidden();
-    // 「本地核心」引擎卡在线
-    await waitForLocalEngine(page);
-    await expect(page.locator('#engine-grid article.eng[data-name="本地核心"].on')).toBeVisible();
-    // 客户端拉起的 mock 真实在监听，且只拉起了一次
+    await page.waitForFunction(() => {
+      const s = (window as unknown as { state?: { engines?: Array<{ name: string; online?: boolean }> } }).state;
+      return !!s && (s.engines || []).some((e) => e.name === "本地核心" && e.online);
+    }, null, { timeout: 30_000 });
     const health = await (await page.request.get(`http://127.0.0.1:${PORT_A}/health`)).json();
     expect(health.ok).toBe(true);
     expect(countLines(countFile)).toBe(1);
@@ -121,19 +113,23 @@ test("A 检测 + 自动拉起：本地核心运行中 + 引擎卡在线", async 
   }
 });
 
-test("B 未检测：提示文案可见、不拉起、端口无监听", async ({ userData }) => {
+test("B 未检测：不拉起、端口无监听", async ({ userData }) => {
   const app = await launchLS(userData, {
-    // dev 态 process.execPath 是 electron 二进制，同目录无 JavScribeServe → 未检测
+    // dev 态 process.execPath 是 electron 二进制，同目录无本地核心 → 未检测
     JAVSCRIBE_LOCAL_SERVE_PORT: String(PORT_B),
   });
   try {
     const page = await app.firstWindow();
-    await goView(page, "engines");
-    await expect(page.locator("#local-serve-hint")).toBeVisible();
-    await expect(page.locator("#local-serve-hint")).toContainText("未检测到本地核心");
-    await expect(page.locator("#local-serve-hint")).toContainText("JavScribe Serve");
-    await expect(page.locator("#local-serve-status")).toBeHidden();
-    await expect(page.locator('#engine-grid article.eng[data-name="本地核心"]')).toHaveCount(0);
+    await page.waitForFunction(() => {
+      const s = (window as unknown as { state?: { engines?: unknown[] } }).state;
+      return !!s && Array.isArray(s.engines) && s.engines.length > 0;
+    }, null, { timeout: 20_000 });
+    await page.waitForTimeout(800);
+    const hasLocal = await page.evaluate(() => {
+      const s = (window as unknown as { state?: { engines?: Array<{ name: string }> } }).state;
+      return (s?.engines || []).some((e) => e.name === "本地核心");
+    });
+    expect(hasLocal).toBe(false);
     const r = await page.request.get(`http://127.0.0.1:${PORT_B}/health`).catch(() => null);
     expect(r === null || !r.ok()).toBeTruthy();
   } finally {
@@ -144,7 +140,6 @@ test("B 未检测：提示文案可见、不拉起、端口无监听", async ({ 
 test("C 已在线：复用既有实例、不重复拉起", async ({ userData }, testInfo) => {
   const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
   const wrapper = makeWrapper(countFile);
-  // 预启动一个实例（模拟用户手动起过 / 上次客户端拉起后仍在跑）
   const pre = spawn(process.execPath, [MOCK_SERVE, "--port", String(PORT_C)], {
     env: { ...process.env, MOCK_COUNT_FILE: countFile },
     stdio: "ignore",
@@ -168,10 +163,10 @@ test("C 已在线：复用既有实例、不重复拉起", async ({ userData }, 
   });
   try {
     const page = await app.firstWindow();
-    await goView(page, "engines");
-    await page.locator("#local-serve-status.show").waitFor({ timeout: 30_000 });
-    await expect(page.locator("#local-serve-status-text")).toContainText("运行中");
-    await waitForLocalEngine(page);
+    await page.waitForFunction(() => {
+      const s = (window as unknown as { state?: { engines?: Array<{ name: string; online?: boolean }> } }).state;
+      return !!s && (s.engines || []).some((e) => e.name === "本地核心" && e.online);
+    }, null, { timeout: 30_000 });
     // 计数文件只有预启动的 1 行 → 客户端没有重复 spawn
     expect(countLines(countFile)).toBe(1);
   } finally {

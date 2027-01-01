@@ -218,7 +218,17 @@ export async function relaunchPacked(userData: string, extraEnv: Record<string, 
  * 隐藏视图的元素 toBeVisible/click/元素截图都会失败，断言前先切过去。
  * 点击 nav 按钮并等对应 section 挂上 .view-on。
  */
-export async function goView(page: Page, view: "engines" | "dispatch" | "jobs" | "ccfg" | "logs") {
+export async function goView(page: Page, view: "dispatch" | "jobs" | "ccfg" | "logs") {
+  if (view === "logs") {
+    // 单体版日志不再占侧边栏入口：设置 → 更新与日志 → 打开日志
+    await page.locator('.view-tab[data-view="ccfg"]').click();
+    const tab = page.locator('#sec-ccfg .cfg-tab[data-cctab="update"]');
+    await expect(tab).toBeVisible({ timeout: 10_000 });
+    await tab.click();
+    await page.locator("#cc-open-logs").click();
+    await expect(page.locator("#sec-logs")).toHaveClass(/view-on/);
+    return;
+  }
   await page.locator(`.view-tab[data-view="${view}"]`).click();
   await expect(page.locator(`#sec-${view}`)).toHaveClass(/view-on/);
 }

@@ -130,7 +130,6 @@ test("内嵌 zh 字幕轨：探测命中 → 不派发", async ({ page, request 
   try {
     // 选服务保证「若跳过失效必会派发」（canary）：预期全程无 job
     await zeroMinSizeGate(page);
-    await page.selectOption("#engine-select", "mock");
     const r = await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
     expect(r.ok).toBe(true);
     await expect(page.locator("#watch-status", { hasText: "监听中" })).toBeVisible({ timeout: 10_000 });
@@ -156,7 +155,6 @@ test("只有 eng 字幕轨：探测不命中 → 正常派发 + srt 写回影片
   copyFileSync(join(FIXTURES, "video-a.mp4"), join(dir, "emb-eng.mp4"));
   try {
     await zeroMinSizeGate(page);
-    await page.selectOption("#engine-select", "mock");
     const r = await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
     expect(r.ok).toBe(true);
     await expect(page.locator("#watch-status", { hasText: "监听中" })).toBeVisible({ timeout: 10_000 });
@@ -186,7 +184,6 @@ test("ffprobe 失败（exit 1 + 输出非 JSON）：fail-open 正常派发 + srt
   copyFileSync(join(FIXTURES, "video-a.mp4"), join(dir, "emb-bad.mp4"));
   try {
     await zeroMinSizeGate(page);
-    await page.selectOption("#engine-select", "mock");
     const r = await watchSet(page, { enabled: true, path: dir, pollMs: 800 });
     expect(r.ok).toBe(true);
     await expect(page.locator("#watch-status", { hasText: "监听中" })).toBeVisible({ timeout: 10_000 });

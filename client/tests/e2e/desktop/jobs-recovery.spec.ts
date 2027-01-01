@@ -251,7 +251,7 @@ test("本机提取中退出：尚未发送服务请求的中断行可重跑", as
   } finally { await app.close(); }
 });
 
-test("S4：「历史清理」对话框——完成+中断实时计数、勾选清理、toast + 服务端 fan-out", async ({ userData, request }) => {
+test("S4：「历史清理」对话框——完成+中断实时计数、勾选清理、toast + 本地核心清理", async ({ userData, request }) => {
   const { app, page } = await setupInterrupted(request, userData, "S4", { all: false });
   try {
     await expect(page.locator(".job-row .pill.p-interrupted")).toHaveCount(1, { timeout: 20_000 });
@@ -268,10 +268,9 @@ test("S4：「历史清理」对话框——完成+中断实时计数、勾选�
       if (n === "1") await expect(input).toBeChecked();
       else await expect(input).toBeDisabled();
     }
-    await expect(page.locator("#job-cleanup-sync")).toBeChecked();
     await page.locator("#job-cleanup-ok").click();
     await expect(page.locator("#job-cleanup-backdrop")).toBeHidden({ timeout: 15_000 });
-    await expect(page.locator("#toasts .toast.ok", { hasText: "已清理 2 条本机任务" })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator("#toasts .toast.ok", { hasText: "已清理 2 条任务" })).toBeVisible({ timeout: 15_000 });
     // 本机行清零；服务端 done 被 fan-out 清掉（+ 抑制集防残留回来）
     await expect(page.locator(".job-row")).toHaveCount(0, { timeout: 15_000 });
     await expect.poll(async () => (await mockJobs(request)).length, { timeout: 15_000 }).toBe(0);

@@ -19,7 +19,6 @@ test("单文件全流程（auto→本机提取）：chip → 三步动画 → �
   await page.setInputFiles("#file", fx("video-a.mp4"));
   await expect(page.locator("#chip-name")).toHaveText("video-a.mp4");
   await page.locator("#file-chip").waitFor();
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
 
   // 桌面端 fits 恒 true → auto 恒走本机提取（桌面核心语义）；步骤名在管线启动时即就位
@@ -48,7 +47,6 @@ test("单文件全流程（auto→本机提取）：chip → 三步动画 → �
 test("任务行细节：阶段文案 / ETA 倒计时 / 耗时逐秒 / 下载命名", async ({ page, request }) => {
   await slowJobs(request);
   await page.setInputFiles("#file", fx("video-a.mp4"));
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
   await goView(page, "jobs");
   const row = page.locator(".job-row", { has: page.locator(".fn", { hasText: "video-a.mp4" }) });
@@ -73,7 +71,6 @@ test("任务行细节：阶段文案 / ETA 倒计时 / 耗时逐秒 / 下载命�
 
 test("写回落盘：getResultData → writeSrt IPC → srt 内容断言", async ({ page, request }) => {
   await page.setInputFiles("#file", fx("video-a.mp4"));
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
   // 提交即进任务看板：等自动跳转，回派发页取任务号
   await expect(page.locator("#sec-jobs")).toHaveClass(/view-on/);
@@ -100,22 +97,6 @@ test("写回落盘：getResultData → writeSrt IPC → srt 内容断言", async
   expect(text).toContain("テスト字幕 video-a.mp4");
 });
 
-test("整片直传（extract-select=server 逃生通道）：上传视频→提取音频→提交", async ({ page }) => {
-  await page.selectOption("#extract-select", "server");
-  await page.setInputFiles("#file", fx("video-a.mp4"));
-  await page.selectOption("#engine-select", "mock");
-  await page.click("#dispatch-go");
-  await expect(page.locator("#step-upload .step-name")).toHaveText("上传视频");
-  await expect(page.locator("#step-extract .step-name")).toHaveText("提取音频");
-  // 提交即进任务看板：等自动跳转，回派发页看三步终态
-  await expect(page.locator("#sec-jobs")).toHaveClass(/view-on/);
-  await goView(page, "dispatch");
-  await expect(page.locator("#step-upload.done")).toBeVisible();
-  await expect(page.locator("#step-extract.done")).toBeVisible();
-  await expect(page.locator("#step-dispatch.done")).toBeVisible();
-  await expect(page.locator("#dispatch-status.ok")).toBeVisible();
-});
-
 test("文件夹批量（行优先）：提交即建主任务+子行 → 派发页无流程节点 → 两行看板完成", async ({ page, request }) => {
   await slowJobs(request);
   await page.setInputFiles("#folder", FIXTURES); // webkitdirectory：传目录，相对路径自动带上
@@ -135,7 +116,6 @@ test("文件夹批量（行优先）：提交即建主任务+子行 → 派发�
   await expect(page.locator("#dispatch-go")).not.toHaveText(/（\d+ 项）/);
   await page.locator("#folder-table tbody tr", { hasText: "video-b.mkv" }).locator("input[type=checkbox]").check();
   await expect(page.locator("#dispatch-go")).toContainText("（2 项）");
-  await page.selectOption("#engine-select", "mock");
   await expect(page.locator("#dispatch-go")).toContainText("（2 项）");
   await page.click("#dispatch-go");
   // 行优先（桌面批量）：派发页不再有逐文件流程节点，提交即自动切「字幕任务」看板
@@ -155,80 +135,6 @@ test("文件夹批量（行优先）：提交即建主任务+子行 → 派发�
     const row = page.locator(".job-row", { has: page.locator(".fn", { hasText: name }) });
     await expect(row).toHaveCount(1);
     await expect(row.locator(".pill.p-done")).toBeVisible({ timeout: 60_000 });
-  }
-});
-
-test("Key 登记 UI 流程（无预置 key）：设置→服务端 → 保存 → engines.json 落盘 → 页内自动转配置表单", async ({ request }) => {
-  await mockReset(request);
-  const dir = mkdtempSync(join(tmpdir(), "javscribe-e2e-keyless-"));
-  const app = await launchApp(dir); // 无 engines.json：仅 env 预置的 mock 引擎（无 key）
-  try {
-    const page = await app.firstWindow();
-    await waitForReady(page);
-    // 0246 A：卡片齿轮已删 → 设置 tab 服务端 pane（keyless 表单搬进 #srv-body，不开弹窗）
-    await goView(page, "ccfg");
-    await page.click('.cc-subtabs .cfg-tab[data-cctab="server"]');
-    await page.selectOption("#srv-sel", "mock");
-    await expect(page.locator("#srv-body .set-note")).toHaveText(/该服务尚未登记 API Key/, { timeout: 10_000 });
-    await expect(page.locator("#key-input")).toBeVisible();
-    await page.locator("#key-input").fill(MOCK_KEY);
-    const [toast] = await Promise.all([
-      page.waitForSelector("#toasts .toast.ok", { state: "visible" }),
-      page.click("#key-form button[type=submit]"),
-    ]);
-    expect(await toast.textContent()).toContain("API Key 已保存");
-    await waitForEngineKey(page);
-    // 保存后页内自动转配置表单（不弹 #modal）
-    await expect(page.locator("#srv-body #cfg-save")).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator("#modal")).toBeHidden();
-    // Key 落盘 engines.json
-    const cfg = JSON.parse(readFileSync(join(dir, "engines.json"), "utf-8")) as {
-      engines: Array<{ name: string; api_key: string }>;
-    };
-    const mockE = cfg.engines.find((e) => e.name === "mock");
-    expect(mockE && mockE.api_key).toBe(MOCK_KEY);
-  } finally {
-    await app.close().catch(() => {});
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("服务端设置（设置 tab pane）：组件就绪自检卡片（全就绪 + 单项异常重拉）", async ({ page, request }) => {
-  // 0246 A：卡片齿轮已删 → 设置 tab 服务端 pane
-  await goView(page, "ccfg");
-  await page.click('.cc-subtabs .cfg-tab[data-cctab="server"]');
-  await page.selectOption("#srv-sel", "mock");
-  await expect(page.locator("#srv-body #cfg-save")).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator("#srv-body .cfg-sec-ready")).toBeVisible();
-  await expect(page.locator("#srv-body .ready-flag.ok")).toContainText("全部就绪", { timeout: 15_000 });
-  await expect(page.locator("#srv-body .ready-row")).toHaveCount(11);
-
-  // 单项异常（gpu=fail，required）→ 重选服务重新拉取 → 「存在未就绪项」
-  // （selectOption 同值重选不触发 onchange，用 __all__ 绕圈）
-  await request.post(`${MOCK}/_mock/ready?gpu=fail`);
-  await page.selectOption("#srv-sel", "__all__");
-  await page.selectOption("#srv-sel", "mock");
-  await expect(page.locator("#srv-body .ready-flag.no")).toContainText("存在未就绪项", { timeout: 15_000 });
-  await expect(page.locator("#srv-body .ready-row.st-fail")).toHaveCount(1);
-  // 复原，避免拖死后续用例
-  await mockReset(request);
-});
-
-test("localStorage 持久化：autosave + 提取模式 + 所选服务重启保留", async ({ app, userData, page }) => {
-  await page.locator("#autosave").check();
-  await page.selectOption("#extract-select", "server");
-  await page.selectOption("#engine-select", "mock");
-  await app.close();
-  const r = await relaunch(userData);
-  try {
-    await expect(r.page.locator("#autosave")).toBeChecked();
-    const extractVal = await r.page.locator("#extract-select").evaluate((e) => (e as HTMLSelectElement).value);
-    expect(extractVal).toBe("server");
-    // 所选服务值不跨重启回读（09-25 纪律）；本夹具单引擎（mock）→ 回落 pool 第一项
-    const engineVal = await r.page.locator("#engine-select").evaluate((e) => (e as HTMLSelectElement).value);
-    expect(engineVal).toBe("mock");
-  } finally {
-    await r.app.close().catch(() => {});
   }
 });
 
@@ -279,7 +185,6 @@ test("扫描全流程：3 项（1 有字幕）→ 全选 → 入队 3 项 → �
   });
   // 所选含 1 个外部 srt 文件 → 提交前弹「已检测到字幕」confirm，接受继续
   page.on("dialog", (d) => d.accept());
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill(makeScanDir());
   await page.click("#scan-go");
   await expect(page.locator("#scan-table table")).toBeVisible({ timeout: 10_000 });
@@ -307,7 +212,6 @@ test("扫描全流程：3 项（1 有字幕）→ 全选 → 入队 3 项 → �
 });
 
 test("扫描：Windows 盘符路径放行（无客户端拦截，校验错误来自服务端）", async ({ page }) => {
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill("D:\\Videos");
   await page.click("#scan-go");
   // 放行语义：请求已发到服务端，错误来自服务端路径校验（Linux 下 D:\Videos 非绝对路径），
@@ -322,7 +226,6 @@ test("扫描：Windows 盘符路径放行（无客户端拦截，校验错误来
 test("扫描提交 400 回退：服务读不到本机路径 → 本机提取上传", async ({ page, request }) => {
   await slowJobs(request);
   const dir = makeScanDir("javscribe-desktop-scan-__notfound__"); // mock serve 对此目录 400「文件不存在」
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill(dir);
   await page.click("#scan-go");
   // 本机扫描 3 项（默认 200MB 阈值下全过小不勾；AKDL-002 另有同目录 srt）
@@ -338,33 +241,3 @@ test("扫描提交 400 回退：服务读不到本机路径 → 本机提取上�
   await expect(page.locator(".job-row .fn", { hasText: "AKDL-001.mp4" })).toBeVisible({ timeout: 40_000 });
 });
 
-test("删除服务：confirm → 卡片移除", async ({ page }) => {
-  const r = await page.evaluate(async (url) => {
-    const res = await (window as any).javDesktop.call("addEngine", ["del-me", url, ""]);
-    return res;
-  }, MOCK);
-  expect(r.ok).toBe(true);
-  await goView(page, "engines");
-  await page.locator('article.eng[data-name="del-me"] h3', { hasText: "del-me" }).waitFor({ timeout: 10_000 });
-  page.on("dialog", (d) => d.accept());
-  await page.click('article.eng[data-name="del-me"] .del');
-  await expect(page.locator('article.eng[data-name="del-me"]')).toHaveCount(0, { timeout: 10_000 });
-  expect(await page.locator("article.eng").count()).toBe(1);
-});
-
-test("小飞机跳转：外链交系统浏览器、应用内不新开窗口（地址本身非超链接）", async ({ app, page }) => {
-  await goView(page, "engines");
-  await page.locator('.eng[data-name="mock"] .eng-go').click();
-  // ① windowOpenHandler deny + shell.openExternal：应用内永不出现第二窗口（frameless 新窗口无窗控）
-  await new Promise((r) => setTimeout(r, 2_000));
-  expect(app.windows()).toHaveLength(1);
-  // ② 实际交给系统浏览器的 URL = 服务地址（main 侧 JAVSCRIBE_OPEN_EXTERNAL_CAPTURE 记录）
-  const urls: string[] = await page.evaluate(async () => {
-    const r = (await (window as any).javDesktop.call("openedExternal")) as { ok: boolean; data?: string[] };
-    if (!r.ok || !r.data) throw new Error("openExternal 捕获读取失败");
-    return r.data;
-  });
-  expect(urls.some((u) => u.includes("127.0.0.1:8302"))).toBe(true);
-  // ③ 页面自身不受影响（仍停在服务视图）
-  await expect(page.locator("#sec-engines")).toHaveClass(/view-on/);
-});

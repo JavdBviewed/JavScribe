@@ -65,7 +65,6 @@ async function zeroMinSizeGate(page: Page) {
 
 test("A 双目录并行：两个目录的文件各自派发成 job 并完成", async ({ page, request }) => {
   await zeroMinSizeGate(page);
-  await page.selectOption("#engine-select", "mock");
   const d1 = tmpWatchDir();
   const d2 = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d1, "mf-a1.mp4"));
@@ -98,7 +97,6 @@ test("A 双目录并行：两个目录的文件各自派发成 job 并完成", a
 
 test("A 移除目录：被移除目录的新文件不再派发，保留目录照常", async ({ page, request }) => {
   await zeroMinSizeGate(page);
-  await page.selectOption("#engine-select", "mock");
   const d1 = tmpWatchDir();
   const d2 = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d1, "mf-keep.mp4"));
@@ -168,7 +166,6 @@ test("A 重复 / 嵌套 / symlink 重复路径拒绝，拒绝后状态不变", a
 
 test("A 监听目录被删：该目录记 errors，其余照常，目录恢复后自动复原", async ({ page, request }) => {
   await zeroMinSizeGate(page);
-  await page.selectOption("#engine-select", "mock");
   const d1 = tmpWatchDir();
   const d2 = mkdtempSync(join(tmpdir(), "javscribe-watch-mfr-a4-")); // 先存在（过 set 校验）再删
   copyFileSync(fx("video-a.mp4"), join(d1, "mf-d1.mp4"));
@@ -250,7 +247,6 @@ retryTest("B1 派发失败登记：指纹不变不重试（无第二次提取尝
   await zeroMinSizeGate(page);
   // 强制本地提取：提取失败不回退整片上传 → dispatchOne [false, {error}] → markFailed
   await page.selectOption("#extract-select", "local");
-  await page.selectOption("#engine-select", "mock");
   const d = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d, "wfr-fail.mp4"));
   try {
@@ -284,7 +280,6 @@ retryTest("B2 文件变化后自动重审：故障原因消除后重派发成功
   expect(real).not.toBe("");
   await zeroMinSizeGate(page);
   await page.selectOption("#extract-select", "local");
-  await page.selectOption("#engine-select", "mock");
   const d = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d, "wfr-retry.mp4"));
   try {

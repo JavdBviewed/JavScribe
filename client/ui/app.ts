@@ -3282,8 +3282,6 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           + `<span class="cleanup-cat-zh">${zh}</span><span class="cleanup-cat-n mono">${n}</span></label>`;
       }).join("");
     }
-    const sync = $("job-cleanup-sync") as HTMLInputElement | null;
-    if (sync) sync.checked = true;
     const okBtn = $("job-cleanup-ok") as HTMLButtonElement | null;
     if (okBtn) okBtn.disabled = false;
     if (cleanupBackdrop) cleanupBackdrop.hidden = false;
@@ -3293,7 +3291,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (cleanupBackdrop) cleanupBackdrop.hidden = true;
   }
 
-  async function runCleanup(checkedCats: Set<string>, syncServes: boolean): Promise<void> {
+  async function runCleanup(checkedCats: Set<string>): Promise<void> {
     // 勾类别的可见行（合并行集）；勾选类别均为终态，进行中/排队/暂停天然不受影响
     const rows = lastMergedRows.filter((j) => {
       const cat = cleanupCatOf(j.status);
@@ -3333,23 +3331,18 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         try { await t.batchClear(bid); } catch { /* 记录不存在等：静默 */ }
       }
     }
-    // 5) 服务端 fan-out（best-effort；只清服务端终态，旧版 404 静默降级）
-    let svcTxt = "";
-    if (syncServes && t.cleanupFinishedJobs) {
+    // 5) 本地核心的终态任务一并清掉（否则 refresh 会把已清行再拿回来）
+    let coreTxt = "";
+    if (t.cleanupFinishedJobs) {
       try {
         const res = await t.cleanupFinishedJobs();
-        const good = res.engines.filter((e) => e.ok);
-        const removedN = good.reduce((s2, e) => s2 + (e.removed || 0), 0);
-        const bad = res.engines.filter((e) => !e.ok);
-        svcTxt = res.engines.length
-          ? `；服务侧 ${good.length}/${res.engines.length} 成功（清 ${removedN} 条）`
-            + (bad.length ? `；${bad.map((e) => `${e.engine}：${e.error || "失败"}`).join("，")}` : "")
-          : "；服务侧无已登记服务";
+        const removedN = res.engines.reduce((s2, e) => s2 + (e.ok ? (e.removed || 0) : 0), 0);
+        coreTxt = `；本地核心清掉 ${removedN} 条`;
       } catch (e) {
-        svcTxt = `；服务侧清理失败（${(e as Error).message}）`;
+        coreTxt = `；本地核心清理失败（${(e as Error).message}）`;
       }
     }
-    toast(`已清理 ${rows.length} 条本机任务${svcTxt}`, "ok");
+    toast(`已清理 ${rows.length} 条任务${coreTxt}`, "ok");
     schedulePendingRender();
     refresh();
   }
@@ -3360,11 +3353,10 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const boxes = Array.from(catsEl ? catsEl.querySelectorAll<HTMLInputElement>("input[type=checkbox]") : [])
       .filter((c) => c.checked).map((c) => c.value);
     if (!boxes.length) { toast("请至少勾选一个类别", "err"); return; }
-    const sync = ($("job-cleanup-sync") as HTMLInputElement | null)?.checked ?? false;
     const okBtn = $("job-cleanup-ok") as HTMLButtonElement | null;
     if (okBtn) okBtn.disabled = true;
     closeCleanupDialog();
-    runCleanup(new Set(boxes), sync)
+    runCleanup(new Set(boxes))
       .catch((e) => toast(`清理失败：${(e as Error).message}`, "err"))
       .finally(() => { if (okBtn) okBtn.disabled = state.busy; });
   });

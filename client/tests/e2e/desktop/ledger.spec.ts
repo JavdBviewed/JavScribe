@@ -41,7 +41,6 @@ function makeFakeFfmpeg(): { dir: string; bin: string } {
 
 /** 扫描目录 → 按勾选策略提交（默认全选；names 指定则只勾这些文件）。 */
 async function submitScan(page: Page, dir: string, names?: string[]): Promise<void> {
-  await page.selectOption("#engine-select", "mock");
   await page.locator("#scan-path").fill(dir);
   await page.click("#scan-go");
   const rows = page.locator("#scan-table tbody tr");
@@ -219,7 +218,7 @@ test("C：全终态未提交批 → 重启终态账本行可单行清除；「�
       await page2.locator("#job-clear-done").click();
       await expect(page2.locator("#job-cleanup-backdrop")).toBeVisible();
       await page2.locator("#job-cleanup-ok").click();
-      await expect(page2.locator("#toasts .toast.ok", { hasText: "已清理 2 条本机任务" })).toBeVisible({ timeout: 15_000 });
+      await expect(page2.locator("#toasts .toast.ok", { hasText: "已清理 2 条任务" })).toBeVisible({ timeout: 15_000 });
       await expect(page2.locator(".job-row")).toHaveCount(0);
       const ls = await ledgerState(page2);
       expect(ls && ls.children).toBe(0);
@@ -269,7 +268,7 @@ test("D：清理已完成 = 终态清除 + 非终态不动 + 服务端表收缩 
     await page.locator("#job-clear-done").click();
     await expect(page.locator("#job-cleanup-backdrop")).toBeVisible();
     await page.locator("#job-cleanup-ok").click();
-    await expect(page.locator("#toasts .toast.ok", { hasText: "已清理 3 条本机任务；服务侧 1/1 成功（清 3 条）" }))
+    await expect(page.locator("#toasts .toast.ok", { hasText: "已清理 3 条任务" }))
       .toBeVisible({ timeout: 15_000 });
     // 服务端任务表收缩：只剩 running 那条
     await expect.poll(async () => (await mockJobs(request)).length).toBe(1);

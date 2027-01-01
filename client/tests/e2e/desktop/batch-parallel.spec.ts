@@ -70,7 +70,6 @@ test("批次运行中：选文件夹建新主任务 + 独立暂停 + 已完批�
     await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 2");
     await checkRow(page, "#folder-table", "PA-001.mp4");
     await checkRow(page, "#folder-table", "PA-002.mp4");
-    await page.selectOption("#engine-select", "mock");
     await page.click("#dispatch-go");
     await expect(page.locator("#sec-jobs")).toHaveClass(/view-on/);
     const rowA = page.locator(".job-batch-row", { hasText: basename(A.dir) });
@@ -132,7 +131,6 @@ test("批次运行中：扫描另一路径发新主任务（两主任务行并�
     await page.click("#pick-folder");
     await checkRow(page, "#folder-table", "SA-001.mp4");
     await checkRow(page, "#folder-table", "SA-002.mp4");
-    await page.selectOption("#engine-select", "mock");
     await page.click("#dispatch-go");
     const rowA = page.locator(".job-batch-row", { hasText: basename(A.dir) });
     await expect(rowA).toHaveCount(1);

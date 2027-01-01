@@ -155,7 +155,6 @@ test("闸 N=1：批内提取中恒 ≤1（.finally 重驱补位），3 项全部
       await page.click("#pick-folder");
       await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 3");
       for (const n of ["BW1-001.mp4", "BW1-002.mp4", "BW1-003.mp4"]) await checkRow(page, "#folder-table", n);
-      await page.selectOption("#engine-select", "mock");
       await page.selectOption("#extract-select", "local");
       await page.locator("#batch-extract-workers").fill("1");
       await page.click("#dispatch-go");
@@ -193,7 +192,6 @@ test("双批 N1=N2=1：每批 ≤1、全局 ≤2，且存在两批同拍提取�
       await page.click("#pick-folder");
       await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 2");
       for (const n of ["BW2A-001.mp4", "BW2A-002.mp4"]) await checkRow(page, "#folder-table", n);
-      await page.selectOption("#engine-select", "mock");
       await page.selectOption("#extract-select", "local");
       await page.locator("#batch-extract-workers").fill("1");
       await page.click("#dispatch-go");
@@ -296,7 +294,6 @@ test("池回落：批 N=2 期上限=基线1+预算2（两项并行），批结�
       await page.click("#pick-folder");
       await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 2");
       for (const n of ["BW3-001.mp4", "BW3-002.mp4"]) await checkRow(page, "#folder-table", n);
-      await page.selectOption("#engine-select", "mock");
       await page.selectOption("#extract-select", "local");
       await page.locator("#batch-extract-workers").fill("2");
       await page.click("#dispatch-go");

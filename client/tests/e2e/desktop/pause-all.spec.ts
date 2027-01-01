@@ -122,7 +122,6 @@ test("F-10：派发在途期「暂停所有」保持可用（不受 busy 门控�
   await expect(page.locator("#folder-table tbody tr")).toHaveCount(3, { timeout: 20_000 });
   await page.locator("#folder-table tbody tr", { hasText: "video-a.mp4" }).locator("input[type=checkbox]").check();
   await page.locator("#folder-table tbody tr", { hasText: "video-b.mkv" }).locator("input[type=checkbox]").check();
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
   await expect(page.locator(".job-batch-row")).toHaveCount(1, { timeout: 20_000 });
 
@@ -171,7 +170,6 @@ test("F-12：仅本机 pending 子行在途（serve 行全终态）「暂停所�
   await page.locator("#folder-table tbody tr", { hasText: "video-a.mp4" }).locator("input[type=checkbox]").check();
   await page.locator("#folder-table tbody tr", { hasText: "video-b.mkv" }).locator("input[type=checkbox]").check();
   await page.fill("#batch-extract-workers", "1");
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
   await expect(page.locator(".job-batch-row")).toHaveCount(1, { timeout: 20_000 });
 
@@ -246,7 +244,6 @@ test("0.2.59：全局暂停冻结新派发 + 已暂停副本 + 继续自愈", as
   await expect(page.locator("#folder-table tbody tr")).toHaveCount(3, { timeout: 20_000 });
   await page.locator("#folder-table tbody tr", { hasText: "video-a.mp4" }).locator("input[type=checkbox]").check();
   await page.locator("#folder-table tbody tr", { hasText: "video-b.mkv" }).locator("input[type=checkbox]").check();
-  await page.selectOption("#engine-select", "mock");
   await page.click("#dispatch-go");
   await expect(page.locator(".job-batch-row")).toHaveCount(1, { timeout: 20_000 });
 

@@ -71,7 +71,6 @@ test("两顶层目录（两盘）→ 2 主任务行：label 顶层·目录名、
     await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 3 · 2 个目录");
     await checkRows(page, ["A-001.mp4", "A-002.mkv", "B-001.mp4"]);
     await expect(page.locator("#folder-chip-text")).toHaveText("已选 3 / 3 · 2 个目录");
-    await page.selectOption("#engine-select", "mock");
     await expect(page.locator("#dispatch-go")).toContainText("（3 项）");
     await page.click("#dispatch-go");
     // 提交即进任务看板：2 主任务行，label 各「顶层·目录名」（Linux 顶层段 = /tmp、/home）
@@ -140,7 +139,6 @@ test("#folder 回退通道多顶层目录：CDP 跨树注入 → _localPath 桥 
     expect(lps).toHaveLength(3);
     expect(lps.filter((p) => p.startsWith("/tmp/"))).toHaveLength(2);
     expect(lps.filter((p) => p.startsWith("/home/"))).toHaveLength(1);
-    await page.selectOption("#engine-select", "mock");
     await page.click("#dispatch-go");
     await expect(page.locator("#sec-jobs")).toHaveClass(/view-on/);
     // 按顶层段拆 2 组：label = 顶层·目录名（rel 空 → 目录名取 _localPath 父目录名）
@@ -171,7 +169,6 @@ test("单目录回归：1 主任务行、label = 目录名（无盘符前缀）�
     await expect(page.locator("#folder-chip-text")).toHaveText("已选 0 / 2");
     await checkRows(page, ["C-001.mp4", "C-002.mkv"]);
     await expect(page.locator("#folder-chip-text")).toHaveText("已选 2 / 2");
-    await page.selectOption("#engine-select", "mock");
     await expect(page.locator("#dispatch-go")).toContainText("（2 项）");
     await page.click("#dispatch-go");
     await expect(page.locator("#sec-jobs")).toHaveClass(/view-on/);

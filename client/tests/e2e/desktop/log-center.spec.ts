@@ -10,18 +10,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { join } from "node:path";
 
 test("日志中心独立页：侧边栏「日志」入口 + 页面结构（标题/4 按钮/过滤控件/统计/输出区）", async ({ page }) => {
-  // 侧边栏一级入口（位于「设置」之后）
-  await expect(page.locator('#nav .view-tab[data-view="logs"] > span')).toHaveText("日志");
+  // 单体版：日志从 设置 → 更新与日志 → 打开日志 进入，侧边栏仍只有三个页签
+  await expect(page.locator("#nav .view-tab")).toHaveCount(3);
   await goView(page, "logs");
   const sec = page.locator("#sec-logs");
   await expect(sec).toHaveClass(/view-on/);
   await expect(sec.locator("h2")).toHaveText("日志中心");
   await expect(sec.locator(".kicker")).toHaveText("Logs");
-  // 动作按钮（DOM 顺序）
+  // 动作按钮（DOM 顺序）：返回设置 + 刷新 / 复制 / 导出 / 清内存 / 删除历史
   const btns = sec.locator(".sec-head .btn");
-  expect(await btns.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["刷新", "复制", "导出", "清内存", "删除历史"]);
+  expect(await btns.evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["← 返回设置", "刷新", "复制", "导出", "清内存", "删除历史"]);
   expect(await btns.evaluateAll((els) => els.map((e) => e.id))).toEqual([
-    "logs-refresh", "logs-copy", "logs-export", "logs-clear", "logs-clear-history",
+    "logs-back", "logs-refresh", "logs-copy", "logs-export", "logs-clear", "logs-clear-history",
   ]);
   // 过滤控件：来源（4 档）+ 最低级别（5 档）+ 关键词 + 自动刷新（默认开）
   expect(await page.locator("#logs-source option").evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value)))

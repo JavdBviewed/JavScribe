@@ -39,7 +39,6 @@ test("min_size_mb 生效：小于阈值的小视频不派发（默认 200MB）",
   await slowJobs(request);
   const d = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d, "video-a.mp4")); // 72KB < 200MB → too_small
-  await page.selectOption("#engine-select", "mock");
 
   const r = await watchSet(page, { enabled: true, path: d, pollMs: 800 });
   expect(r.ok).toBe(true);
@@ -63,7 +62,6 @@ test("min_size_mb=0 放行：同一小文件改名后派发并完成", async ({ 
     if (!r.ok) throw new Error(r.error || "putClientConfig 失败");
   });
   copyFileSync(fx("video-a.mp4"), join(d, "small-ok.mp4")); // 新命名：watchSeen 无此记录
-  await page.selectOption("#engine-select", "mock");
 
   const r = await watchSet(page, { enabled: true, path: d, pollMs: 800 });
   expect(r.ok).toBe(true);
