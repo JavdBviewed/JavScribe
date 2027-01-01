@@ -1,8 +1,10 @@
 # Docker 部署（GPU 服务器）
 
 一个容器 = ChickenRice 引擎（faster-whisper/CTranslate2 + ASMR-VAD）+ JavScribe
-服务（目录监听 + 进度 API + 远端上传）。模型不进镜像：首启自动下载到宿主机
-volume，也可以先手动放好（见下）。
+服务（目录监听 + 进度 API + 远端上传）；镜像另带 llama.cpp b12977 的共享库与
+`llama-server`（`/opt/llama.cpp`），供可选的 MOSS 识别与本地翻译链路使用
+（默认 `infer.engine` 仍是 `chickenrice`）。模型不进镜像：ChickenRice 首启自动
+下载到宿主机 volume，MOSS / Hy-MT3 权重由管理员自行放置（见下）。
 
 ## 前置条件
 
@@ -55,6 +57,51 @@ docker compose -f docker/docker-compose.yml up -d
 （`ghcr.io/javdbviewed/jav-scribe-serve:v0.1.3`），升级 = 改 tag → `pull` → `up -d`。
 
 本地构建（离线 / 需要改引擎版本 CHICKENRICE_REF 时）：`up -d --build`。
+
+镜像构建参数（`--build-arg`）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `PIP_INDEX` | 清华 PyPI 镜像 | pip 源 |
+| `CHICKENRICE_REF` | `v1.9` | ChickenRice 版本 |
+| `LLAMA_CPP_TAG` | `b12977` | llama.cpp 版本；MOSS 内核锁定此 ABI，不要随意改 |
+| `LLAMA_CPP_BASE_URL` | GitHub release 地址 | 下载受限时可指向镜像站 / 本地 HTTP 服务 |
+| `LLAMA_CPP_SHA256` | b12977 资产校验和 | 更换 `LLAMA_CPP_TAG` 时需同步更新 |
+
+### MOSS 识别 + 独立翻译（可选）
+
+镜像内已备好 MOSS 运行库（`/opt/llama.cpp` 下的 `libllama.so`、`libggml.so`、
+`libggml-base.so`、`libggml-cuda.so` 等）与 `llama-server`
+（`/opt/llama.cpp/llama-server`，并软链到 `/usr/local/bin/llama-server`）。
+服务端配置（`docker/config.server.json` 的 server profile）已预置：
+
+```json
+"moss": {
+  "runtime_dir": "/opt/llama.cpp",
+  "model_path": "",
+  "mmproj_path": ""
+},
+"translate": {
+  "backend": "llamacpp",
+  "llamacpp.server_path": "/opt/llama.cpp/llama-server",
+  "llamacpp.model_path": ""
+}
+```
+
+模型路径默认留空，镜像不下载 MOSS / Hy-MT3 权重。启用步骤：
+
+1. 把 MOSS 主模型、配套 `mmproj-*.gguf`、翻译模型（如 `Hy-MT3-7B-Q4_K_M.gguf`）
+   放到宿主机 `JAV_MODELS_DIR`（容器内 `/opt/chickenrice/models/`），或另加卷挂载。
+2. 修改容器数据目录里的 `config.server.json`（首次启动后位于 `/opt/jav-scribe/`，
+   对应宿主机 `JAV_DATA_DIR`），或在 `/config` 设置接口里修改：
+   - `infer.engine` → `"moss"`
+   - `moss.model_path` / `moss.mmproj_path` → 容器内模型路径
+   - `translate.llamacpp.model_path` → 容器内翻译模型路径
+     （或 `translate.backend = "openai"` 并配置 `translate.openai.*`）
+3. 重启容器，`GET /ready` 会检查运行库、ffmpeg、GPU 与翻译后端。
+
+> 注意：entrypoint 只负责 ChickenRice 模型的首启下载，不会下载 MOSS 权重。
+> `moss.runtime_dir` 必须指向包含上述 `.so` 的目录（镜像内为 `/opt/llama.cpp`）。
 
 可选环境变量：
 

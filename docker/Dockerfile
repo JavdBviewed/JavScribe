@@ -3,11 +3,15 @@
 # Contents:
 #   - ChickenRice v1.9 (TransWithAI, MIT): faster-whisper / CTranslate2 (CUDA)
 #     + Whisper-Vad-EncDec-ASMR (ONNX) — the subtitle engine
+#   - llama.cpp b12977 runtime (libllama/libggml + llama-server): optional
+#     MOSS recognition engine and local Hy-MT3 translation backend
 #   - JavScribe (this repo): headless watch + progress API + remote upload service
 #
 # Model weights are NOT baked into the image. On first boot entrypoint.sh
 # downloads them into the /opt/chickenrice/models volume (or place them there
-# yourself beforehand). See docs/docker.md.
+# yourself beforehand). MOSS / Hy-MT3 weights are never downloaded by the
+# image; mount them and point moss.model_path / translate.llamacpp.model_path
+# at them in the config. See docs/docker.md.
 #
 # Build (from the repo root):
 #   docker build -f docker/Dockerfile -t javscribe:latest .
@@ -23,17 +27,54 @@ FROM ${CUDA_BASE}
 ARG CHICKENRICE_REF=v1.9
 # pypi.org is unreachable on the target network; use the TUNA mirror by default.
 ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
+# llama.cpp runtime for the optional MOSS engine — must stay on this ABI tag
+# (MossGgmlEngine checks the b12977 symbol layout at startup).
+ARG LLAMA_CPP_TAG=b12977
+# GitHub release base URL; override to a mirror / local HTTP server if needed.
+ARG LLAMA_CPP_BASE_URL=https://github.com/ggml-org/llama.cpp/releases/download
+# sha256 of llama-${LLAMA_CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz (b12977).
+ARG LLAMA_CPP_SHA256=894a5a682bf6dd95782b2f3225da8eb042ec99dc1d934b0d6d8ac1088a2b9ef9
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    PATH=/opt/llama.cpp:${PATH} \
+    LD_LIBRARY_PATH=/opt/llama.cpp:/usr/local/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        python3 python3-pip ffmpeg git ca-certificates \
+        python3 python3-pip ffmpeg git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+
+# ---- llama.cpp runtime + llama-server (pinned b12977 ABI) ----
+# MOSS (src/jav_scribe/core/moss/ggml_engine.py) loads libggml-base.so,
+# libggml.so and libllama.so directly from moss.runtime_dir, then discovers
+# the CUDA backend (libggml-cuda.so) in the same directory through
+# ggml_backend_load_all_from_path(). The local translator runs llama-server
+# from the same directory via translate.llamacpp.server_path.
+# CUDA runtime: libcudart.so.12 comes from this base image; libcublas.so.12 /
+# libcublasLt.so.12 come from the nvidia-cublas-cu12 wheel installed below,
+# symlinked into /usr/local/lib (covered by LD_LIBRARY_PATH).
+RUN set -eu; \
+    mkdir -p /tmp/llama-dl && cd /tmp/llama-dl; \
+    asset="llama-${LLAMA_CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"; \
+    curl -fsSL --retry 5 --retry-delay 5 -o "$asset" \
+        "${LLAMA_CPP_BASE_URL}/${LLAMA_CPP_TAG}/${asset}"; \
+    echo "${LLAMA_CPP_SHA256}  ${asset}" | sha256sum -c -; \
+    tar -xzf "$asset"; \
+    mkdir -p /opt/llama.cpp; \
+    cp -a "llama-${LLAMA_CPP_TAG}/." /opt/llama.cpp/; \
+    rm -rf /tmp/llama-dl; \
+    ln -sf /opt/llama.cpp/llama-server /usr/local/bin/llama-server; \
+    test -f /opt/llama.cpp/libllama.so \
+      && test -f /opt/llama.cpp/libggml.so \
+      && test -f /opt/llama.cpp/libggml-base.so \
+      && test -x /opt/llama.cpp/llama-server; \
+    echo /opt/llama.cpp > /etc/ld.so.conf.d/llama.cpp.conf; \
+    ldconfig; \
+    echo "[build] llama.cpp ${LLAMA_CPP_TAG} runtime installed at /opt/llama.cpp"
 
 # ---- ChickenRice (pinned release) ----
 WORKDIR /opt

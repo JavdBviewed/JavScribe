@@ -28,6 +28,7 @@ services:
       dockerfile: docker/Dockerfile
       args:
         CHICKENRICE_REF: v1.9
+        LLAMA_CPP_TAG: b12977
     # CI 预构建镜像（serve-v* tag → ghcr.io）；离线场景 up -d --build 回退本地构建
     image: ghcr.io/javdbviewed/jav-scribe-serve:latest
     container_name: jav-scribe

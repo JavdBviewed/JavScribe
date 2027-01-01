@@ -111,7 +111,7 @@ JavScribe 配置：
 ```json
 "infer": { "engine": "moss" },
 "moss": {
-  "runtime_dir": "/opt/llama.cpp/lib",
+  "runtime_dir": "/opt/llama.cpp",
   "model_path": "/models/MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf",
   "mmproj_path": "/models/mmproj-MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf",
   "prompt": "",
@@ -129,7 +129,7 @@ JavScribe 配置：
   "glossary": "",
   "timeout_s": 300,
   "cache_enabled": true,
-  "llamacpp.server_path": "/usr/local/bin/llama-server",
+  "llamacpp.server_path": "/opt/llama.cpp/llama-server",
   "llamacpp.model_path": "/models/Hy-MT3-7B-Q4_K_M.gguf",
   "llamacpp.ctx_size": 4096,
   "llamacpp.parallel": 1,

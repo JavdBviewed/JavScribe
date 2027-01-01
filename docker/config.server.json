@@ -3,6 +3,7 @@
   "profiles": {
     "server": {
       "infer": {
+        "engine": "chickenrice",
         "command": "python3 /opt/chickenrice/infer.py",
         "cwd": "/opt/chickenrice",
         "model": "models/whisper-large-v2-translate-zh-v0.2-st-ct2",
@@ -51,6 +52,16 @@
         "command": "",
         "output": "{stem}_restored{ext}",
         "preset": "Default"
+      },
+      "moss": {
+        "runtime_dir": "/opt/llama.cpp",
+        "model_path": "",
+        "mmproj_path": ""
+      },
+      "translate": {
+        "backend": "llamacpp",
+        "llamacpp.server_path": "/opt/llama.cpp/llama-server",
+        "llamacpp.model_path": ""
       }
     }
   },
