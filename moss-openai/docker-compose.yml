@@ -1,0 +1,33 @@
+# Example compose file for the MOSS-Transcribe OpenAI-compatible gateway.
+# Copy .env.example to .env, adjust MOSS_API_KEY / MOSS_PORT, then:
+#   docker compose up -d
+# (Do NOT start until the target GPU has enough free VRAM — MOSS needs ~4 GB+.)
+services:
+  moss-openai:
+    image: moss-openai:0.1.0
+    build: .
+    container_name: moss-openai
+    restart: unless-stopped
+    ports:
+      - "${MOSS_PORT:-8100}:8080"
+    environment:
+      MOSS_API_KEY: ${MOSS_API_KEY:?set MOSS_API_KEY in .env}
+      MOSS_MODEL_NAME: ${MOSS_MODEL_NAME:-MOSS-Transcribe}
+      MOSS_MODEL_ALIASES: ${MOSS_MODEL_ALIASES:-}
+      MOSS_MODEL_PATH: /models/MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf
+      MOSS_MMPROJ_PATH: /models/mmproj-MOSS-Transcribe-Diarize-JA-NSFW-BF16.gguf
+      MOSS_GPU_DEVICE: ${MOSS_GPU_DEVICE:-0}
+      MOSS_CHUNK_TARGET_S: ${MOSS_CHUNK_TARGET_S:-180}
+      MOSS_N_CTX: ${MOSS_N_CTX:-8192}
+      MOSS_PRELOAD: ${MOSS_PRELOAD:-0}
+      MOSS_FAKE: "0"
+      LOG_LEVEL: INFO
+    volumes:
+      - ./models:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
