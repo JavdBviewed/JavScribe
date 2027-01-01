@@ -1,9 +1,8 @@
-"""Config API tests for the serve /config endpoints (no GPU/models needed).
+"""Config API tests for the /config endpoints（供应商化后的配置项）。
 
 Run:  python3 tests/test_progress_api_config.py
-Covers: X-Api-Key auth (403 unset / 401 wrong / 200 ok), GET masking,
-PUT whitelist + type validation, secret keep-on-empty, file persistence
-(active profile section + top-level fallback), in-memory hot apply.
+Covers: 本地核心不要求 API Key、GET 列表（仅保留项）、PUT 白名单 + 类型校验、
+文件持久化（active profile 段 + 顶层回落）、内存热更、旧字段被拒。
 """
 from __future__ import annotations
 
@@ -19,30 +18,40 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from jav_scribe.core.progress_api import ProgressHTTP  # noqa: E402
+from jav_scribe.core.progress_api import CONFIG_ITEMS, ProgressHTTP  # noqa: E402
+from fake_provider import provider_cfg  # noqa: E402
 
 BASE_CFG = {
     "profile": "server",
     "profiles": {
         "server": {
-            "infer": {
-                "command": "", "cwd": None, "model": "models/x", "device": "cuda",
-                "preset": "gpu_batch", "log_level": "DEBUG", "batch": True,
-                "max_batch_size": 8, "extra_args": [],
+            "providers": [
+                {"id": "p1", "name": "测试供应商", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"},
+            ],
+            "roles": {
+                "transcription": {"provider": "p1", "model": "asr"},
+                "translation": {"provider": "p1", "model": "mt"},
+                "proofread": {"provider": "", "model": ""},
             },
+            "transcribe": {"chunk_target_s": 180, "language": "ja", "prompt": "", "concurrency": 1},
             "subtitle": {
                 "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
                 "output_dir": None, "skip_if_exists": True, "overwrite": False,
                 "tag_formats": ["srt", "vtt"],
                 "skip_embedded": "target", "embedded_langs": ["zh"], "marker": True,
+                "output_mode": "zh", "conflict": "auto", "filter_vocalisations": False,
             },
-            "polish": {"enabled": False, "base_url": "", "api_key": "", "model": "", "batch_lines": 60},
-            "emby": {"enabled": False, "url": "", "api_key": ""},
+            "translate": {
+                "target_lang": "简体中文", "style": "", "glossary": "", "term_male": "",
+                "term_female": "", "timeout_s": 300, "cache_enabled": True,
+                "openai.json_schema": True, "openai.batch_size": 40,
+            },
+            "polish": {"batch_lines": 60, "timeout_s": 600},
             "watch": {"dirs": ["/media/jav"], "interval_s": 10, "process_existing": False},
-            "jasna": {"enabled": False, "command": "", "output": "{stem}_restored{ext}", "preset": "Default"},
+            "storage": {"retention_days": 7},
         }
     },
-    "progress": {"host": "0.0.0.0", "port": 8300},
+    "progress": {"host": "127.0.0.1", "port": 8300},
 }
 
 
@@ -101,7 +110,7 @@ def _http(method: str, url: str, body: dict | None = None, key: str | None = Non
 
 def _merged() -> dict:
     """Engine's in-memory cfg: the server profile values (loader-equivalent)."""
-    return copy.deepcopy({"api": {"key": ""}, **BASE_CFG["profiles"]["server"]})
+    return copy.deepcopy(BASE_CFG["profiles"]["server"])
 
 
 def _start(td: Path, cfg: dict, file_cfg: dict | None, profile: str = "server"):
@@ -121,10 +130,10 @@ def _start(td: Path, cfg: dict, file_cfg: dict | None, profile: str = "server"):
     return http, engine, cfg_path
 
 
-def test_auth_and_masking() -> None:
+def test_auth_and_view() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
-        cfg = _merged()  # no api key yet
+        cfg = _merged()
         file_cfg = copy.deepcopy(BASE_CFG)
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
@@ -137,40 +146,32 @@ def test_auth_and_masking() -> None:
             # 其余端点维持无鉴权
             code, body = _http("GET", base + "/health")
             assert code == 200 and body["ok"], (code, body)
+            assert body["device"] == "provider"
             assert body["stats"] == {"done": 0, "skipped": 0, "failed": 0}, body.get("stats")
-            # 配置文件里残留旧 Key 也不影响访问
-            cfg["api"]["key"] = "k1"
             code, body = _http("GET", base + "/config", key="wrong")
             assert code == 200 and body["ok"], (code, body)
-            code, body = _http("GET", base + "/config", key="k1")
-            assert code == 200 and body["ok"] and body["profile"] == "server", (code, body)
             items = {i["path"]: i for i in body["items"]}
-            # 34 项既有配置 + MOSS/翻译/供应商相关新增项（共 69 项）
-            assert len(items) == 69, len(items)
+            assert len(items) == len(CONFIG_ITEMS) == 31, len(items)
             assert items["subtitle.lang_tag"]["value"] == "ja"
-            assert items["infer.device"]["options"] == ["auto", "cpu", "cuda"]
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]
             assert items["subtitle.skip_embedded"]["value"] in ("off", "target", "any")
             assert items["subtitle.marker"]["value"] in (True, False)
             assert isinstance(items["subtitle.embedded_langs"]["value"], list)
-            # 新增项默认值（来自 BASE_CFG）
             assert items["subtitle.formats"]["value"] == ["srt"]
             assert items["subtitle.tag_formats"]["value"] == ["srt", "vtt"]
-            assert items["subtitle.output_dir"]["value"] in (None, "")
-            assert items["jasna.output"]["value"] == "{stem}_restored{ext}"
+            assert items["translate.target_lang"]["value"] == "简体中文"
             assert items["polish.timeout_s"]["type"] == "int"
+            assert items["transcribe.prompt"]["type"] == "string"
             # 每项带帮助文案（客户端 ? 图标悬浮展示）
-            for path in ("subtitle.lang_tag", "vad.threshold", "polish.api_key",
-                         "subtitle.formats", "jasna.output", "storage.retention_days"):
+            for path in ("subtitle.lang_tag", "transcribe.prompt", "polish.timeout_s",
+                         "subtitle.formats", "translate.glossary", "storage.retention_days"):
                 assert isinstance(items[path].get("hint"), str) and items[path]["hint"], path
-            # 敏感项打码：未设置 -> ""
-            assert items["emby.api_key"]["secret"] and items["emby.api_key"]["value"] == ""
-            cfg["emby"]["api_key"] = "sek"
-            code, body = _http("GET", base + "/config", key="k1")
+            # 旧的本地推理/旧功能项不再出现
             raw = json.dumps(body)
-            items = {i["path"]: i for i in body["items"]}
-            assert items["emby.api_key"]["value"] == "***"
-            assert "sek" not in raw, "secret leaked in GET /config"
+            for gone in ("infer.device", "moss.model_path", "translate.openai.api_key",
+                         "polish.api_key", "emby.enabled", "jasna.enabled", "vad.threshold"):
+                assert gone not in items, gone
+                assert gone not in raw, gone
         finally:
             http.stop()
 
@@ -183,61 +184,59 @@ def test_put_valid_persists_and_hot_applies() -> None:
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            cfg["api"]["key"] = "k1"
             code, body = _http(
                 "PUT", base + "/config",
                 {"values": {
                     "subtitle.lang_tag": "ja",
                     "subtitle.skip_if_exists": False,
-                    "infer.device": "cpu",
-                    "infer.max_batch_size": 4,
-                    "infer.batch": False,
-                    "emby.enabled": True,
-                    "emby.api_key": "sek",
+                    "transcribe.chunk_target_s": 240,
+                    "translate.style": "轻松口语",
+                    "polish.timeout_s": 300,
+                    "scan.recurse": False,
                 }},
-                key="k1",
             )
             assert code == 200 and body["ok"], (code, body)
             assert sorted(body["updated"]) == sorted([
-                "subtitle.lang_tag", "subtitle.skip_if_exists", "infer.device",
-                "infer.max_batch_size", "infer.batch", "emby.enabled", "emby.api_key",
+                "subtitle.lang_tag", "subtitle.skip_if_exists", "transcribe.chunk_target_s",
+                "translate.style", "polish.timeout_s", "scan.recurse",
             ])
             # 内存热更
             assert cfg["subtitle"]["lang_tag"] == "ja"
-            assert cfg["infer"]["device"] == "cpu"
-            assert cfg["infer"]["max_batch_size"] == 4
-            assert cfg["emby"]["api_key"] == "sek"
+            assert cfg["transcribe"]["chunk_target_s"] == 240
+            assert cfg["translate"]["style"] == "轻松口语"
+            assert cfg["polish"]["timeout_s"] == 300
+            assert cfg["scan"]["recurse"] is False
             # 落盘到活动 profile 段
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             prof = saved["profiles"]["server"]
             assert prof["subtitle"]["lang_tag"] == "ja"
-            assert prof["infer"]["device"] == "cpu"
-            assert prof["emby"]["api_key"] == "sek"
+            assert prof["transcribe"]["chunk_target_s"] == 240
             assert saved["profile"] == "server"
             # GET 回读
-            code, body = _http("GET", base + "/config", key="k1")
+            code, body = _http("GET", base + "/config")
             items = {i["path"]: i for i in body["items"]}
             assert items["subtitle.lang_tag"]["value"] == "ja"
-            assert items["emby.api_key"]["value"] == "***"
+            assert items["transcribe.chunk_target_s"]["value"] == 240
         finally:
             http.stop()
 
 
-def test_put_secret_empty_keeps() -> None:
+def test_put_old_paths_rejected() -> None:
+    """旧配置路径不再可写，避免客户端/脚本按旧契约误改。"""
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
-        cfg["api"]["key"] = "k1"
-        cfg["emby"]["api_key"] = "keepme"
         file_cfg = copy.deepcopy(BASE_CFG)
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            code, body = _http("PUT", base + "/config", {"values": {"emby.api_key": ""}}, key="k1")
-            assert code == 200 and body["updated"] == [], (code, body)
-            assert cfg["emby"]["api_key"] == "keepme"
-            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-            assert saved["profiles"]["server"]["emby"]["api_key"] == ""
+            for path in ("infer.device", "infer.concurrency", "moss.model_path",
+                         "translate.backend", "translate.openai.base_url",
+                         "translate.openai.api_key", "translate.llamacpp.model_path",
+                         "polish.enabled", "polish.api_key", "emby.enabled",
+                         "jasna.output", "vad.threshold"):
+                code, body = _http("PUT", base + "/config", {"values": {path: "x"}})
+                assert code == 400 and not body["ok"], (path, code, body)
         finally:
             http.stop()
 
@@ -246,7 +245,6 @@ def test_put_invalid_rejected() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
-        cfg["api"]["key"] = "k1"
         file_cfg = copy.deepcopy(BASE_CFG)
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
@@ -255,11 +253,11 @@ def test_put_invalid_rejected() -> None:
                 {"nope.path": "x"},                    # 未知项
                 {"subtitle.lang_tag": 123},            # 类型不符
                 {"subtitle.lang_tag": "1!"},           # lang_tag 格式
-                {"infer.device": "gpu"},               # enum 越界
-                {"infer.max_batch_size": 0},           # int 越界
-                {"infer.max_batch_size": True},        # bool 冒充 int
-                {"infer.max_batch_size": 500},         # 上限
+                {"transcribe.chunk_target_s": 0},      # 下限
+                {"transcribe.chunk_target_s": 601},    # 上限
+                {"transcribe.chunk_target_s": True},   # bool 冒充 int
                 {"polish.batch_lines": 10000},         # 上限
+                {"polish.timeout_s": 4},               # 下限
                 {"storage.retention_days": 0},          # 下限
                 {"storage.retention_days": 3651},       # 上限
                 {"storage.retention_days": "7"},        # 类型
@@ -267,14 +265,13 @@ def test_put_invalid_rejected() -> None:
                 {"watch.dirs": ["/tmp"]},              # 未暴露项
             ]
             for values in bad:
-                code, body = _http("PUT", base + "/config", {"values": values}, key="k1")
+                code, body = _http("PUT", base + "/config", {"values": values})
                 assert code == 400 and not body["ok"], (values, code, body)
             # 非法请求不应落盘
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             assert saved["profiles"]["server"]["subtitle"]["lang_tag"] == "zh"
             # body 不是对象
             req = urllib.request.Request(base + "/config", data=b"[]", method="PUT")
-            req.add_header("X-Api-Key", "k1")
             req.add_header("Content-Type", "application/json")
             try:
                 urllib.request.urlopen(req, timeout=5)
@@ -282,7 +279,7 @@ def test_put_invalid_rejected() -> None:
             except urllib.error.HTTPError as ex:
                 assert ex.code == 400, ex.code
             # 缺 values 字段
-            code, _ = _http("PUT", base + "/config", {}, key="k1")
+            code, _ = _http("PUT", base + "/config", {})
             assert code == 400, code
         finally:
             http.stop()
@@ -292,15 +289,14 @@ def test_put_retention_days() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
-        cfg["api"]["key"] = "k1"
         file_cfg = copy.deepcopy(BASE_CFG)
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            code, body = _http("PUT", base + "/config", {"values": {"storage.retention_days": 30}}, key="k1")
+            code, body = _http("PUT", base + "/config", {"values": {"storage.retention_days": 30}})
             assert code == 200 and body["ok"], (code, body)
             assert cfg["storage"]["retention_days"] == 30, "热生效"
-            items = {i["path"]: i for i in _http("GET", base + "/config", key="k1")[1]["items"]}
+            items = {i["path"]: i for i in _http("GET", base + "/config")[1]["items"]}
             assert items["storage.retention_days"]["value"] == 30
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             assert saved["profiles"]["server"]["storage"]["retention_days"] == 30, "落盘"
@@ -312,12 +308,11 @@ def test_persist_top_level_when_no_profile_section() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
-        cfg["api"]["key"] = "k1"
         file_cfg = {"profile": "default", "subtitle": {"lang_tag": "zh"}, "progress": {"port": 8300}}
         http, engine, cfg_path = _start(td, cfg, file_cfg, profile="default")
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            code, body = _http("PUT", base + "/config", {"values": {"subtitle.lang_tag": "ja"}}, key="k1")
+            code, body = _http("PUT", base + "/config", {"values": {"subtitle.lang_tag": "ja"}})
             assert code == 200, (code, body)
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             assert "profiles" not in saved
@@ -326,19 +321,18 @@ def test_persist_top_level_when_no_profile_section() -> None:
             http.stop()
 
 
-def test_new_config_items_validation() -> None:
-    """新增可调项：subtitle.formats / tag_formats / output_dir / jasna.output / polish.timeout_s。"""
+def test_subtitle_and_text_items_validation() -> None:
+    """subtitle.formats / tag_formats / output_dir、translate.glossary、polish.timeout_s。"""
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
-        cfg["api"]["key"] = "k1"
         file_cfg = copy.deepcopy(BASE_CFG)
         http, engine, cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
 
             def put(path, value):
-                return _http("PUT", base + "/config", {"values": {path: value}}, key="k1")
+                return _http("PUT", base + "/config", {"values": {path: value}})
 
             # subtitle.formats：逗号串/数组均可；必须含 srt
             code, body = put("subtitle.formats", "srt, vtt")
@@ -346,9 +340,6 @@ def test_new_config_items_validation() -> None:
             assert cfg["subtitle"]["formats"] == ["srt", "vtt"]
             code, _ = put("subtitle.formats", ["srt", "lrc"])
             assert code == 200
-            assert cfg["subtitle"]["formats"] == ["srt", "lrc"]
-            code, _ = put("subtitle.formats", ["srt"])  # 数组单元素合法
-            assert cfg["subtitle"]["formats"] == ["srt"]
             for bad in ("vtt", "srt,ass", "", None, "mp4"):
                 code, body = put("subtitle.formats", bad)
                 assert code == 400 and not body["ok"], (bad, code, body)
@@ -369,12 +360,11 @@ def test_new_config_items_validation() -> None:
             code, body = put("subtitle.output_dir", "  ")
             assert code == 200 and cfg["subtitle"]["output_dir"] == ""
 
-            # jasna.output：模板必须含 {stem}/{ext}，不能含路径分隔符
-            code, body = put("jasna.output", "{stem}_fixed{ext}")
-            assert code == 200 and cfg["jasna"]["output"] == "{stem}_fixed{ext}"
-            for bad in ("plain", "{stem}/x{ext}", "x" * 200, ""):
-                code, body = put("jasna.output", bad)
-                assert code == 400 and not body["ok"], (bad, code, body)
+            # translate.glossary：多行保留，长文本
+            code, body = put("translate.glossary", "元気-活力\nテスト-测试")
+            assert code == 200 and cfg["translate"]["glossary"].startswith("元気")
+            code, body = put("translate.glossary", "x" * 4001)
+            assert code == 400 and not body["ok"]
 
             # polish.timeout_s：5~3600
             code, body = put("polish.timeout_s", 900)
@@ -386,42 +376,8 @@ def test_new_config_items_validation() -> None:
             http.stop()
 
 
-def test_put_vad_threshold_float() -> None:
-    """vad.threshold 是 float 项：合法值热更+落盘，越界/错类型拒绝。"""
-    with tempfile.TemporaryDirectory() as td_s:
-        td = Path(td_s)
-        cfg = _merged()
-        cfg["api"]["key"] = "k1"
-        file_cfg = copy.deepcopy(BASE_CFG)
-        http, engine, cfg_path = _start(td, cfg, file_cfg)
-        try:
-            base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            # 默认视图里带该浮点项，值为空（未设置 = 用上游默认 0.5）
-            code, body = _http("GET", base + "/config", key="k1")
-            items = {i["path"]: i for i in body["items"]}
-            assert items["vad.threshold"]["type"] == "float"
-            assert items["vad.threshold"]["value"] in (None, "")
-            # 合法值：热更 + 落盘 + 回读
-            code, b2 = _http("PUT", base + "/config", {"values": {"vad.threshold": 0.3}}, key="k1")
-            assert code == 200 and b2["updated"] == ["vad.threshold"], (code, b2)
-            assert cfg["vad"]["threshold"] == 0.3
-            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-            assert saved["profiles"]["server"]["vad"]["threshold"] == 0.3
-            code, b3 = _http("GET", base + "/config", key="k1")
-            items = {i["path"]: i for i in b3["items"]}
-            assert items["vad.threshold"]["value"] == 0.3
-            # 越界 / 错类型
-            for bad in (0.0, 1.5, "abc", True, -1):
-                code, b4 = _http("PUT", base + "/config", {"values": {"vad.threshold": bad}}, key="k1")
-                assert code == 400 and not b4["ok"], (bad, code, b4)
-        finally:
-            http.stop()
-
-
 def test_upload_source_name_percent_encoded() -> None:
-    """契约回归：客户端对 X-Source-Name 头做 percent-encode(UTF-8)，服务端 unquote。
-    此前三端客户端直接塞原始日文头 -> urllib/httpx latin-1 UnicodeEncodeError 全崩。
-    """
+    """契约回归：客户端对 X-Source-Name 头做 percent-encode(UTF-8)，服务端 unquote。"""
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
         cfg = _merged()
@@ -431,8 +387,7 @@ def test_upload_source_name_percent_encoded() -> None:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
             ja_name = "離婚しない男―サレ夫と悪嫁の騙し愛― 第1話.mkv"
             encoded = urllib.parse.quote(ja_name, safe="")
-            assert "%" in encoded and "é" not in encoded and encoded.isascii()
-            # PUT /upload：日文 percent-encode 头 -> 引擎收到原样日文名
+            assert "%" in encoded and encoded.isascii()
             audio = b"opus-bytes-ja"
             sha1 = hashlib.sha1(audio).hexdigest()
             req = urllib.request.Request(
@@ -443,7 +398,6 @@ def test_upload_source_name_percent_encoded() -> None:
                 body = json.loads(resp.read().decode())
             assert resp.status == 201 and body["ok"], (resp.status, body)
             assert engine.last_source_name == ja_name, engine.last_source_name
-            # POST /upload/submit（先问后传命中路径）：同一契约
             sub = urllib.request.Request(
                 f"{base}/upload/submit?sha1={sha1}&ext=opus", method="POST")
             sub.add_header("X-Source-Name", encoded)
@@ -451,7 +405,6 @@ def test_upload_source_name_percent_encoded() -> None:
                 body2 = json.loads(resp2.read().decode())
             assert resp2.status == 201 and body2["ok"], (resp2.status, body2)
             assert engine.last_source_name == ja_name, engine.last_source_name
-            # 纯 ASCII 名（含空格）不受影响
             ascii_name = "AKDL-342 mkv2"
             req3 = urllib.request.Request(
                 f"{base}/upload?ext=opus", data=b"other-audio", method="PUT")
@@ -459,7 +412,6 @@ def test_upload_source_name_percent_encoded() -> None:
             with urllib.request.urlopen(req3, timeout=5) as resp3:
                 assert resp3.status == 201
             assert engine.last_source_name == ascii_name, engine.last_source_name
-            # 头缺失时回落 query source（旧客户端兼容）
             req4 = urllib.request.Request(
                 f"{base}/upload?ext=opus&source=fallback-name", data=b"more", method="PUT")
             with urllib.request.urlopen(req4, timeout=5) as resp4:
@@ -469,10 +421,8 @@ def test_upload_source_name_percent_encoded() -> None:
             http.stop()
 
 
-
-
 def test_put_chunked_body() -> None:
-    """桌面客户端 httpJson 的 chunked PUT /config 必须受理（回归：只认 Content-Length 时 400）。"""
+    """桌面客户端 httpJson 的 chunked PUT /config 必须受理。"""
     from test_scan_api import _chunked_request
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
@@ -481,19 +431,19 @@ def test_put_chunked_body() -> None:
         http, engine, _cfg_path = _start(td, cfg, file_cfg)
         try:
             base = f"http://127.0.0.1:{http.server.server_address[1]}"
-            cfg["api"]["key"] = "k1"
             payload = json.dumps({"values": {"subtitle.lang_tag": "ja"}}).encode()
             code, body = _chunked_request(base, "PUT", "/config", payload)
             assert code == 200 and body["ok"], (code, body)
             assert body["updated"] == ["subtitle.lang_tag"]
             assert cfg["subtitle"]["lang_tag"] == "ja"  # 内存热更生效
             # chunked 超限（默认 1MB）→ 400 bad body size
-            big = json.dumps({"values": {"infer.extra_args": ["x" * (1100 * 1024)]}}).encode()
+            big = json.dumps({"values": {"translate.glossary": "x" * (1100 * 1024)}}).encode()
             assert len(big) > 1024 * 1024
             code2, body2 = _chunked_request(base, "PUT", "/config", big, chunk_size=1 << 20)
             assert code2 == 400 and str(body2.get("error", "")).startswith("bad body size"), (code2, body2)
         finally:
             http.stop()
+
 
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):

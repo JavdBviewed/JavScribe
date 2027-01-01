@@ -1,8 +1,8 @@
-"""GET /ready 组件就绪自检（serve 0.2.6+）。
+"""GET /ready 组件就绪自检（供应商化后版本）。
 
 Run:  python3 tests/test_ready.py
-Covers: 全就绪 → ready=true；模型缺失 → fail + ready=false；
-device=cpu → GPU 项 off；代理环境变量 → proxy 字段 + 凭据掩码。
+Covers: 用途供应商齐全 → ready=true；缺转写/翻译 → fail + ready=false；
+校对可选 → off；ja_only 时翻译不要求；代理字段凭据掩码。
 """
 from __future__ import annotations
 
@@ -29,34 +29,25 @@ class FakeEngine:
     def log(self, _msg: str) -> None:
         pass
 
-    def stats(self):
+    def stats(self) -> dict:
         return {"done": 0, "skipped": 0, "failed": 0}
 
 
-def _cfg(cwd: Path, *, device: str = "cuda") -> dict:
-    return {
-        "infer": {
-            "command": "python3 infer.py", "cwd": str(cwd),
-            "model": "models/main-model", "device": device, "log_level": "DEBUG",
-        },
-        "subtitle": {"formats": ["srt"], "lang_tag": "zh", "naming": "rename"},
-        "polish": {"enabled": False, "base_url": "", "api_key": "", "model": ""},
-        "emby": {"enabled": False, "url": "", "api_key": ""},
-        "jasna": {"enabled": False, "command": ""},
-        "watch": {"dirs": [str(cwd / "watch")], "interval_s": 10},
+def _cfg(watch: Path, *, mode: str = "zh", with_translation: bool = True,
+         with_proofread: bool = False) -> dict:
+    roles = {
+        "transcription": {"provider": "p1", "model": "asr"},
+        "translation": {"provider": "p1" if with_translation else "", "model": "mt" if with_translation else ""},
+        "proofread": {"provider": "p1" if with_proofread else "", "model": "pf" if with_proofread else ""},
     }
-
-
-def _setup_models(cwd: Path) -> None:
-    models = cwd / "models"
-    (models / "main-model").mkdir(parents=True)
-    with open(models / "main-model" / "model.bin", "wb") as f:
-        f.truncate(3 * 1024 ** 3)
-    with open(models / "whisper_vad.onnx", "wb") as f:
-        f.truncate(100 * 1024 ** 2)
-    (models / "whisper-base").mkdir()
-    (models / "whisper-base" / "config.json").write_text("{}")
-    (cwd / "watch").mkdir()
+    return {
+        "providers": [
+            {"id": "p1", "name": "测试供应商", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"},
+        ],
+        "roles": roles,
+        "subtitle": {"formats": ["srt"], "lang_tag": "zh", "naming": "rename", "output_mode": mode},
+        "watch": {"dirs": [str(watch)], "interval_s": 10},
+    }
 
 
 def _ready(base: str) -> dict:
@@ -65,11 +56,16 @@ def _ready(base: str) -> dict:
         return json.loads(resp.read().decode())
 
 
+def _expect_ffmpeg() -> bool:
+    return shutil.which("ffmpeg") is not None
+
+
 def test_all_ready() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
-        _setup_models(td)
-        cfg = _cfg(td)
+        watch = td / "watch"
+        watch.mkdir()
+        cfg = _cfg(watch)
         engine = FakeEngine(cfg)
         http = ProgressHTTP(engine, host="127.0.0.1", port=0, profile="server", inbox_dir=td / "inbox")
         http.start()
@@ -78,50 +74,78 @@ def test_all_ready() -> None:
         finally:
             http.stop()
     assert rep["ok"] is True
+    assert rep["device"] == "provider"
     by_key = {it["key"]: it for it in rep["items"]}
-    for key in ("model", "vad", "fe", "ffmpeg", "disk", "watch"):
-        assert by_key[key]["status"] == "ok", (key, by_key[key])
-    assert by_key["model"]["detail"].startswith("models/main-model")
+    assert by_key["transcription"]["status"] == "ok"
+    assert by_key["translation"]["status"] == "ok"
     assert by_key["watch"]["status"] == "ok"
-    # 可选组件未启用 → off
-    for key in ("polish", "emby", "jasna"):
-        assert by_key[key]["status"] == "off", by_key[key]
-    # ready：required 项（model/vad/fe/ffmpeg/disk + cuda 时 gpu）全 ok
-    # CI 无 GPU：cuda 模式 gpu=fail → ready False；本机有 GPU 则 True。两种都合法，断言一致性：
-    gpu_status = by_key["gpu"]["status"]
-    expect_ready = all(i["status"] == "ok" for i in rep["items"] if i["required"])
-    assert rep["ready"] == expect_ready, rep
-    assert gpu_status in ("ok", "fail"), gpu_status
+    assert by_key["ffmpeg"]["status"] == ("ok" if _expect_ffmpeg() else "fail")
+    assert by_key["disk"]["status"] in ("ok", "warn")
+    # 可选：校对未配置 → off
+    assert by_key["proofread"]["status"] == "off" and by_key["proofread"]["required"] is False
+    # 本地模型/VAD/GPU/Emby/JASNA 检查不再存在
+    for gone in ("model", "vad", "fe", "gpu", "polish", "emby", "jasna", "moss_runtime"):
+        assert gone not in by_key, gone
+    assert rep["ready"] == all(i["status"] == "ok" for i in rep["items"] if i["required"])
 
 
-def test_missing_model_fails() -> None:
+def test_missing_provider_fails() -> None:
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
-        # 只建 VAD/fe，缺主模型
-        (td / "models" / "main-model").mkdir(parents=True)
-        (td / "models" / "whisper_vad.onnx").write_bytes(b"x")
-        (td / "models" / "whisper-base").mkdir()
-        (td / "models" / "whisper-base" / "config.json").write_text("{}")
-        (td / "watch").mkdir()
-        cfg = _cfg(td, device="cpu")  # cpu 模式：GPU 项 off，不干扰
-        engine = FakeEngine(cfg)
-        http = ProgressHTTP(engine, host="127.0.0.1", port=0, profile="server", inbox_dir=td / "inbox")
-        http.start()
-        try:
-            rep = _ready(f"http://127.0.0.1:{http.server.server_address[1]}")
-        finally:
-            http.stop()
+        watch = td / "watch"
+        watch.mkdir()
+        cfg = _cfg(watch, with_translation=False)
+        rep = readinesslib.build_readiness_report(cfg)
     by_key = {it["key"]: it for it in rep["items"]}
-    assert by_key["model"]["status"] == "fail"
-    assert "缺失" in by_key["model"]["detail"]
-    assert by_key["gpu"]["status"] == "off" and by_key["gpu"]["required"] is False
+    assert by_key["transcription"]["status"] == "ok"
+    assert by_key["translation"]["status"] == "fail"
+    assert by_key["translation"]["required"] is True
+    assert "设置 → 模型" in by_key["translation"]["detail"]
     assert rep["ready"] is False
+
+
+def test_missing_transcription_fails() -> None:
+    with tempfile.TemporaryDirectory() as td_s:
+        td = Path(td_s)
+        watch = td / "watch"
+        watch.mkdir()
+        cfg = _cfg(watch)
+        cfg["roles"]["transcription"] = {"provider": "", "model": ""}
+        rep = readinesslib.build_readiness_report(cfg)
+    by_key = {it["key"]: it for it in rep["items"]}
+    assert by_key["transcription"]["status"] == "fail"
+    assert rep["ready"] is False
+
+
+def test_ja_only_translation_optional() -> None:
+    with tempfile.TemporaryDirectory() as td_s:
+        td = Path(td_s)
+        watch = td / "watch"
+        watch.mkdir()
+        cfg = _cfg(watch, mode="ja_only", with_translation=False)
+        rep = readinesslib.build_readiness_report(cfg)
+    by_key = {it["key"]: it for it in rep["items"]}
+    assert by_key["translation"]["status"] == "warn"
+    assert by_key["translation"]["required"] is False
+    assert rep["ready"] == all(i["status"] == "ok" for i in rep["items"] if i["required"])
+
+
+def test_proofread_configured_ok() -> None:
+    with tempfile.TemporaryDirectory() as td_s:
+        td = Path(td_s)
+        watch = td / "watch"
+        watch.mkdir()
+        cfg = _cfg(watch, with_proofread=True)
+        rep = readinesslib.build_readiness_report(cfg)
+    by_key = {it["key"]: it for it in rep["items"]}
+    assert by_key["proofread"]["status"] == "ok"
+    assert "pf" in by_key["proofread"]["detail"]
 
 
 def test_proxy_masking() -> None:
     os.environ["JAV_PROXY"] = "http://user:pass@192.168.0.1:10808"
     try:
-        cfg = _cfg(Path("/nonexistent"), device="cpu")
+        cfg = _cfg(Path("/nonexistent"))
         rep = readinesslib.build_readiness_report(cfg)
     finally:
         del os.environ["JAV_PROXY"]
@@ -131,20 +155,8 @@ def test_proxy_masking() -> None:
     assert "user:pass" not in json.dumps(rep, ensure_ascii=False)
 
 
-def test_disk_warn_threshold() -> None:
-    # 阈值是模块常量：直接验证判定函数（避免依赖真实磁盘余量）
-    cfg = _cfg(Path("/nonexistent"), device="cpu")
-    rep = readinesslib.build_readiness_report(cfg)
-    by_key = {it["key"]: it for it in rep["items"]}
-    assert by_key["disk"]["status"] in ("ok", "warn"), by_key["disk"]
-
-
 def main() -> None:
-    test_all_ready()
-    test_missing_model_fails()
-    test_proxy_masking()
-    test_disk_warn_threshold()
-    print("test_ready: all OK")
+    print("请用 pytest 运行本文件")
 
 
 if __name__ == "__main__":

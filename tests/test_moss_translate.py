@@ -1,4 +1,4 @@
-"""翻译阶段：术语表、批量规划、回复解析、校验与局部复译（不调用真实模型）。"""
+"""翻译阶段（供应商版）：术语表、批量规划、回复解析、校验与局部复译（不调用真实模型）。"""
 from __future__ import annotations
 
 import json
@@ -14,14 +14,11 @@ from jav_scribe.core.moss.translate import (  # noqa: E402
     GlossaryEntry,
     TranslateError,
     TranslateSettings,
-    build_local_delimiter_messages,
-    build_local_single_messages,
+    build_api_messages,
     check_cue_issues,
-    map_hymt_target_lang,
     normalize_translated_line,
     parse_api_reply,
     parse_glossary,
-    parse_local_delimiter_reply,
     plan_translation_batches,
     resolve_glossary,
     translate_cues,
@@ -34,6 +31,12 @@ def _cues() -> list[dict]:
         {"id": 1, "start": 1.2, "end": 2.0, "text": "元気ですか？", "speaker": "S01"},
         {"id": 2, "start": 20.0, "end": 21.0, "text": "はい。", "speaker": "S02"},
     ]
+
+
+def _settings(**kw) -> TranslateSettings:
+    base = dict(target_lang="简体中文", base_url="http://x/v1", model="m", api_batch_size=10)
+    base.update(kw)
+    return TranslateSettings(**base)
 
 
 def test_glossary_parse_and_auto_terms():
@@ -49,10 +52,7 @@ def test_glossary_parse_and_auto_terms():
     assert not any(e.source == "ちんぽ" and e.is_auto for e in explicit)
 
 
-def test_map_lang_and_normalize():
-    assert map_hymt_target_lang("简体中文") == ("中文", True)
-    assert map_hymt_target_lang("繁體中文") == ("繁体中文", True)
-    assert map_hymt_target_lang("English") == ("English", False)
+def test_normalize():
     assert normalize_translated_line('  “谢谢”  ') == "谢谢"
     assert normalize_translated_line("  「谢谢」  ") == "「谢谢」"
     assert normalize_translated_line("— 甲\n— 乙") == "— 甲\n— 乙"
@@ -67,7 +67,11 @@ def test_plan_batches_respects_size_and_gap():
     assert batches == [[0, 1, 2]]
 
 
-def test_api_reply_parsing_and_validation():
+def test_api_messages_and_reply_parsing():
+    msgs = build_api_messages(_cues(), [0, 1], target_lang="简体中文",
+                              glossary=[GlossaryEntry("元気", "活力")], style="轻松")
+    assert msgs[0]["role"] == "system" and "轻松" in msgs[0]["content"]
+    assert "活力" in msgs[0]["content"] and "requested_ids" in msgs[1]["content"]
     raw = '```json\n{"translations":[{"id":0,"text":"你好"}]}\n```'
     assert parse_api_reply(raw, [0]) == {0: "你好"}
     with pytest.raises(TranslateError):
@@ -76,18 +80,6 @@ def test_api_reply_parsing_and_validation():
     assert parse_api_reply('{"translations":[]}', [0]) == {}
     with pytest.raises(TranslateError):
         parse_api_reply("not json", [0])
-
-
-def test_local_delimiter_roundtrip_and_errors():
-    cues = _cues()
-    msgs = build_local_delimiter_messages(cues, [0, 1], target_lang="简体中文",
-                                           glossary=[GlossaryEntry("元気", "活力")], style="轻松")
-    assert "###" in msgs[0]["content"] and "活力" in msgs[0]["content"]
-    assert parse_local_delimiter_reply("你好\n###\n你好吗", [0, 1]) == {0: "你好", 1: "你好吗"}
-    with pytest.raises(TranslateError):
-        parse_local_delimiter_reply("只有一条", [0, 1])
-    single = build_local_single_messages(cues, 1, target_lang="简体中文", glossary=[], style="")
-    assert "【上下文对白】" in single[0]["content"]
 
 
 def test_issue_checks():
@@ -100,8 +92,7 @@ def test_issue_checks():
 
 
 def test_translate_cues_api_with_repair(monkeypatch):
-    settings = TranslateSettings(backend="openai", target_lang="简体中文",
-                                 base_url="http://x/v1", model="m", api_batch_size=10)
+    settings = _settings()
     calls: list[tuple[list[int], list[dict]]] = []
 
     def fake_chat(messages, *, ids, settings, cancel_check=None):
@@ -118,29 +109,19 @@ def test_translate_cues_api_with_repair(monkeypatch):
     assert len(calls) == 2 and calls[1][0] == [0]
 
 
-def test_translate_cues_local_backend(monkeypatch):
-    settings = TranslateSettings(backend="llamacpp", target_lang="简体中文",
-                                 model_path="/tmp/fake.gguf", server_path="/tmp/llama-server")
+def test_translate_cues_requires_provider_binding():
+    settings = TranslateSettings(target_lang="简体中文", base_url="", model="")
+    with pytest.raises(TranslateError) as ei:
+        translate_cues(_cues(), settings, cache=None)
+    assert "设置 → 模型" in str(ei.value)
 
-    class FakeServer:
-        base_url = "http://127.0.0.1:9999"
 
-        def __init__(self, settings, log=None) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def stop(self):
-            pass
-
-    def fake_chat(messages, *, url, grammar="", max_tokens=1024, timeout_s=300, cancel_check=None):
-        content = messages[0]["content"]
-        body = content.split("\n\n")[-1]
-        parts = body.split("###")
-        return "\n###\n".join(f"译：{p.strip()}" for p in parts)
-
-    monkeypatch.setattr(tr, "LocalLlamaServer", FakeServer)
-    monkeypatch.setattr(tr, "_llama_chat", fake_chat)
-    out = translate_cues(_cues(), settings, cache=None)
-    assert len(out) == 3 and out[0].startswith("译：")
+def test_from_cfg_requires_translation_role():
+    cfg = {
+        "providers": [],
+        "roles": {},
+        "translate": {"target_lang": "简体中文", "openai.base_url": "http://old/v1", "openai.model": "old"},
+    }
+    with pytest.raises(TranslateError) as ei:
+        TranslateSettings.from_cfg(cfg)
+    assert "未在「设置 → 模型」里配置翻译供应商" in str(ei.value)

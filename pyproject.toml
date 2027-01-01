@@ -1,7 +1,7 @@
 [project]
 name = "jav-scribe"
 version = "0.4.0"
-description = "JavScribe — JAV 字幕生成与媒体库联动：ja→zh ASR（模型自持）、.zh.srt 原位落位、下载目录监听、进度查询、远端处理"
+description = "JavScribe — JAV 字幕生成与媒体库联动：ja→zh ASR 与翻译（模型由 OpenAI 兼容供应商提供）、.zh.srt 原位落位、下载目录监听、进度查询"
 readme = "README.md"
 authors = [
     { name = "JavdBviewed" },
@@ -9,10 +9,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    # Windows headless 链路需要 ConPTY 驱动 ChickenRice infer（tqdm 进度在
-    # GBK 管道下会乱码）；Linux 纯 Popen 用不到，条件依赖避免多余安装。
-    'pywinpty>=2.2.1; sys_platform == "win32"',
-    # MOSS 识别内核（纯 NumPy 的 Whisper 前端与音频分块）与中文繁简转换
+    # 音频能量分块与中文繁简转换（识别/翻译模型由供应商提供，不再本地推理）
     "numpy>=1.26",
     "opencc-python-reimplemented>=0.1.7",
 ]

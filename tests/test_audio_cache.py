@@ -23,7 +23,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from jav_scribe.core.progress_api import ProgressHTTP  # noqa: E402
 
 BASE_CFG = {
-    "infer": {"device": "cuda"},
     "subtitle": {"formats": ["srt"], "lang_tag": "zh", "skip_if_exists": True},
 }
 

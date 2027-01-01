@@ -1,5 +1,7 @@
 """Batch（主任务）级优雅暂停/继续/取消 tests（S2：分批 + batch 级控制）。
 
+用假的供应商转写链路（猴补丁 run_moss_task）代替本地模型。
+
 口径（PRD 钉死）：
 - 优雅暂停 = Job 级：在跑子任务跑完、未开始不开跑（_drain_pending / 开跑门冻结）
 - 与队列暂停独立可叠加
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from jav_scribe.core.engine import Engine, job_from_dict  # noqa: E402
 from jav_scribe.core.progress_api import ProgressHTTP  # noqa: E402
 from jav_scribe.core.task import Job, Task, TaskStatus  # noqa: E402
+from fake_provider import install_fake_provider, provider_cfg  # noqa: E402
 
 
 def _http(method: str, url: str) -> tuple[int, dict]:
@@ -34,48 +37,9 @@ def _http(method: str, url: str) -> tuple[int, dict]:
         return ex.code, json.loads(ex.read().decode())
 
 
-def _base_cfg(fake: Path) -> dict:
-    return {
-        "infer": {
-            "command": f"{sys.executable} {fake}",
-            "model": "models",
-            "device": "cpu",
-            "log_level": "DEBUG",
-        },
-        "subtitle": {
-            "formats": ["srt"],
-            "lang_tag": "zh",
-            "naming": "rename",
-            "output_dir": None,
-            "skip_if_exists": True,
-            "overwrite": False,
-            "tag_formats": ["srt"],
-        },
-        "polish": {"enabled": False},
-        "emby": {"enabled": False},
-        "jasna": {"enabled": False},
-    }
-
-
-# 占位慢任务：前 0.6s 不处理任何文件（让后续任务进队列）
-FAKE_SLOW = (
-    "import sys, pathlib, time\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("正在加载 Whisper 模型")\n'
-    "time.sleep(0.6)\n"
-    "for i, f in enumerate(files, 1):\n"
-    '    print("正在翻译 (%d/%d)：%s" % (i, len(files), f))\n'
-    "    out = pathlib.Path(f).with_suffix('.srt')\n"
-    "    out.write_text('1\\n00:00:30,000 --> 00:01:00,000\\n你好\\n', encoding='utf-8')\n"
-    '    print("正在写入：%s" % out)\n'
-    'print("全部完成")\n'
-)
-
-
-def _write_fake(tmp: Path, code: str) -> Path:
-    fake = tmp / "fake_infer.py"
-    fake.write_text(code, encoding="utf-8")
-    return fake
+def _engine(monkeypatch, **kwargs) -> Engine:
+    install_fake_provider(monkeypatch, delay=0.6)
+    return Engine(provider_cfg(), log=lambda s: None, profile="test", **kwargs)
 
 
 def _wait(cond, timeout=30.0, step=0.05):
@@ -114,15 +78,14 @@ def test_batch_fields_compat() -> None:
     print("  test_batch_fields_compat OK")
 
 
-def test_batch_pause_freezes_queued_only() -> None:
+def test_batch_pause_freezes_queued_only(monkeypatch) -> None:
     """batch 暂停：在跑子任务跑完、同 batch 排队不开跑、非 batch/他 batch 不受影响；继续后恢复。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb, vc, vd = _mk_videos(tmp, ("a.mkv", "b.mkv", "c.mkv", "d.mkv"))
         data_dir = tmp / "data"
         data_dir.mkdir()
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None,
-                        profile="test", data_dir=data_dir)
+        engine = _engine(monkeypatch, data_dir=data_dir)
         try:
             jA = engine.submit([va], run_in_thread=True)                       # 在跑
             time.sleep(0.1)
@@ -159,7 +122,7 @@ def test_batch_pause_freezes_queued_only() -> None:
     print("  test_batch_pause_freezes_queued_only OK")
 
 
-def test_batch_pause_race_no_runaway() -> None:
+def test_batch_pause_race_no_runaway(monkeypatch) -> None:
     """竞态回归：batch_pause 与开跑提交（committed）同锁互斥。
 
     在跑任务（0.6s 窗口）期间对同 batch 新任务「提交后立即暂停」，
@@ -168,7 +131,7 @@ def test_batch_pause_race_no_runaway() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb = _mk_videos(tmp, ("a.mkv", "b.mkv"))
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None, profile="test")
+        engine = _engine(monkeypatch)
         try:
             jA = engine.submit([va], run_in_thread=True)
             time.sleep(0.1)
@@ -188,15 +151,14 @@ def test_batch_pause_race_no_runaway() -> None:
     print("  test_batch_pause_race_no_runaway OK")
 
 
-def test_batch_pause_persist_restart() -> None:
+def test_batch_pause_persist_restart(monkeypatch) -> None:
     """验收 e：暂停态持久化，serve 重启不丢；重启后同 batch 新提交仍冻结。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb, vc = _mk_videos(tmp, ("a.mkv", "b.mkv", "c.mkv"))
         data_dir = tmp / "data"
         data_dir.mkdir()
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None,
-                        profile="test", data_dir=data_dir)
+        engine = _engine(monkeypatch, data_dir=data_dir)
         jA = engine.submit([va], run_in_thread=True, batch_id="B1")
         time.sleep(0.1)
         engine.submit([vb], run_in_thread=True, batch_id="B1")  # 在途排队（重启即消亡）
@@ -222,12 +184,12 @@ def test_batch_pause_persist_restart() -> None:
     print("  test_batch_pause_persist_restart OK")
 
 
-def test_batch_pause_stacks_with_queue_pause() -> None:
+def test_batch_pause_stacks_with_queue_pause(monkeypatch) -> None:
     """与队列暂停独立叠加：各自继续互不解锁；双解锁后才执行。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb = _mk_videos(tmp, ("a.mkv", "b.mkv"))
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None, profile="test")
+        engine = _engine(monkeypatch)
         try:
             jA = engine.submit([va], run_in_thread=True)
             time.sleep(0.1)
@@ -256,13 +218,13 @@ def test_batch_pause_stacks_with_queue_pause() -> None:
     print("  test_batch_pause_stacks_with_queue_pause OK")
 
 
-def test_batch_cancel_semantics() -> None:
+def test_batch_cancel_semantics(monkeypatch) -> None:
     """取消：batch 内未开始子任务取消（PENDING→CANCELED）；在跑的不动、不置 cancel_requested；
     他 batch 不受影响；取消清暂停标记。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb, vc, vd = _mk_videos(tmp, ("a.mkv", "b.mkv", "c.mkv", "d.mkv"))
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None, profile="test")
+        engine = _engine(monkeypatch)
         try:
             jA = engine.submit([va], run_in_thread=True, batch_id="B1")   # 在跑
             time.sleep(0.1)
@@ -295,12 +257,12 @@ def test_batch_cancel_semantics() -> None:
     print("  test_batch_cancel_semantics OK")
 
 
-def test_single_file_unbatched_untouched() -> None:
+def test_single_file_unbatched_untouched(monkeypatch) -> None:
     """无 batch 任务（单文件上传）完全不受 batch 操作影响。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb = _mk_videos(tmp, ("a.mkv", "b.mkv"))
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None, profile="test")
+        engine = _engine(monkeypatch)
         try:
             assert engine.batch_pause("GHOST") is True  # 标记存在但无对应任务
             jA = engine.submit([va], run_in_thread=True)  # 无 batch
@@ -316,15 +278,14 @@ def test_single_file_unbatched_untouched() -> None:
     print("  test_single_file_unbatched_untouched OK")
 
 
-def test_batch_http_endpoints() -> None:
+def test_batch_http_endpoints(monkeypatch) -> None:
     """HTTP：/jobs/batch/<id>/pause|resume|cancel、/health.batch_paused、/jobs?batch_id=。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         va, vb = _mk_videos(tmp, ("a.mkv", "b.mkv"))
         data_dir = tmp / "data"
         data_dir.mkdir()
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None,
-                        profile="test", data_dir=data_dir)
+        engine = _engine(monkeypatch, data_dir=data_dir)
         httpd = ProgressHTTP(engine, host="127.0.0.1", port=0, inbox_dir=tmp)
         httpd.start()
         base = f"http://127.0.0.1:{httpd.server.server_address[1]}"

@@ -39,25 +39,8 @@ DEFAULTS: dict[str, Any] = {
         "chunk_target_s": 180,
         "language": "ja",
         "prompt": "",
-    },
-    "infer": {
-        # 识别引擎：chickenrice = 现有一步链路（默认）；moss = MOSS 识别 + 独立翻译
-        "engine": "chickenrice",
-        # Command that produces subtitles (ChickenRice infer.exe on Windows,
-        # `python -m ...` / uv run on Linux). May include args; file paths are
-        # appended by the engine.
-        "command": "",
-        "cwd": None,
-        "model": "models",
-        # 转译并发（同时运行的模型实例数）：1=串行（最省显存，默认）；
-        # 按服务端显卡显存可经 /config 热调至 4
+        # 同时进行的转写任务数（每个任务内部逐块调用供应商）
         "concurrency": 1,
-        "device": "auto",
-        "preset": "gpu",
-        "log_level": "DEBUG",
-        "batch": False,
-        "max_batch_size": 8,
-        "extra_args": [],
     },
     "subtitle": {
         "formats": ["srt"],
@@ -75,29 +58,15 @@ DEFAULTS: dict[str, Any] = {
         "embedded_langs": [DEFAULT_LANG_TAG],
         # 生成 srt 尾部写入 JavScribe 指纹 cue（0 时长 + HTML 注释）
         "marker": True,
-        # MOSS 引擎的字幕输出：zh=仅译文 / ja_only=仅日文 / bilingual=日文+译文
+        # 字幕输出：zh=仅译文 / ja_only=仅日文 / bilingual=日文+译文
         "output_mode": "zh",
         # 目标已存在：auto=沿用 skip_if_exists/overwrite（旧行为）/ skip / overwrite / rename（另存）
         "conflict": "auto",
         # 排版前过滤连续纯喘息/语气词（只影响字幕内容，不改时间轴）
         "filter_vocalisations": False,
     },
-    # MOSS 识别（weights 与 llama.cpp 运行库由服务端管理员自行放置）
-    "moss": {
-        "runtime_dir": "",
-        "model_path": "",
-        "mmproj_path": "",
-        "prompt": "",
-        "hotwords": "",
-        "chunk_target_s": 180,
-        "n_ctx": 8192,
-        "gpu_device": 0,
-        "max_new_tokens": 0,
-        "filter_vocalisations": False,
-    },
-    # MOSS 链路的独立翻译阶段（本地 Hy-MT3 或 OpenAI 兼容 API）
+    # 翻译阶段（通过 roles.translation 指向的供应商调用）
     "translate": {
-        "backend": "llamacpp",
         "target_lang": "简体中文",
         "style": "",
         "glossary": "",
@@ -105,29 +74,12 @@ DEFAULTS: dict[str, Any] = {
         "term_female": "",
         "timeout_s": 300,
         "cache_enabled": True,
-        "openai.base_url": "",
-        "openai.model": "",
-        "openai.api_key": "",
         "openai.json_schema": True,
         "openai.batch_size": 40,
-        "llamacpp.server_path": "",
-        "llamacpp.model_path": "",
-        "llamacpp.ctx_size": 4096,
-        "llamacpp.parallel": 1,
-        "llamacpp.batch_size": 12,
     },
     "polish": {
-        "enabled": False,
-        "base_url": "",
-        "api_key": "",
-        "model": "",
         "batch_lines": 60,
         "timeout_s": 600,
-    },
-    "emby": {
-        "enabled": False,
-        "url": "",
-        "api_key": "",
     },
     "watch": {
         "dirs": [],
@@ -142,12 +94,6 @@ DEFAULTS: dict[str, Any] = {
         "subtitle_patterns": [".zh.srt", ".srt"],
         "recurse": True,
     },
-    "jasna": {
-        "enabled": False,
-        "command": "",
-        "preset": "Default",
-        "extra_args": [],
-    },
     "progress": {
         "host": DEFAULT_PROGRESS_HOST,
         "port": DEFAULT_PROGRESS_PORT,
@@ -156,9 +102,6 @@ DEFAULTS: dict[str, Any] = {
     "storage": {
         "retention_days": 7,
     },
-    # 进度/配置管理 API 的鉴权 key。推荐 env JAVSCRIBE_API_KEY（见下方 fallback），
-    # 也支持直接写在配置文件（profiles.<active>.api.key）。
-    "api": {"key": ""},
 }
 
 
@@ -244,13 +187,5 @@ def load_config(
             cfg[k] = _deep_merge(cfg[k], v)
         else:
             cfg[k] = v
-
-    # Env fallbacks for secrets
-    if not cfg.get("polish", {}).get("api_key") and os.environ.get("JAVSCRIBE_LLM_API_KEY"):
-        cfg["polish"]["api_key"] = os.environ["JAVSCRIBE_LLM_API_KEY"]
-    if not cfg.get("emby", {}).get("api_key") and os.environ.get("JAVSCRIBE_EMBY_API_KEY"):
-        cfg["emby"]["api_key"] = os.environ["JAVSCRIBE_EMBY_API_KEY"]
-    if not cfg.get("api", {}).get("key") and os.environ.get("JAVSCRIBE_API_KEY"):
-        cfg["api"]["key"] = os.environ["JAVSCRIBE_API_KEY"]
 
     return cfg, profile_name

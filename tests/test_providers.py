@@ -127,13 +127,22 @@ def test_list_models_and_transcribe() -> None:
 
 def test_translate_settings_use_role() -> None:
     cfg = {
-        "providers": [{"id": "p1", "name": "中转", "base_url": "http://relay/v1", "api_key": "k"}],
+        "providers": [{"id": "p1", "name": "中转", "base_url": "http://relay", "api_key": "k"}],
         "roles": {"translation": {"provider": "p1", "model": "Qwen4"}},
-        "translate": {"backend": "llamacpp", "target_lang": "简体中文", "openai.model": "old"},
+        # 旧字段不再生效（也不要求存在）
+        "translate": {"target_lang": "简体中文", "openai.model": "old"},
     }
     s = TranslateSettings.from_cfg(cfg)
-    assert s.backend == "openai" and s.base_url == "http://relay/v1" and s.model == "Qwen4"
+    assert s.base_url == "http://relay/v1" and s.model == "Qwen4"
     assert s.api_key == "k" and s.target_lang == "简体中文"
+    # 未配置翻译用途 → 明确报错（不回退旧 translate.openai.* 字段）
+    old_only = {"providers": [], "roles": {},
+                "translate": {"openai.base_url": "http://old/v1", "openai.model": "old"}}
+    try:
+        TranslateSettings.from_cfg(old_only)
+        raise AssertionError("expected TranslateError")
+    except Exception as ex:
+        assert "设置 → 模型" in str(ex), str(ex)
     print("  test_translate_settings_use_role OK")
 
 

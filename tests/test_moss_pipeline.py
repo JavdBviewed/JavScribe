@@ -1,4 +1,4 @@
-"""MOSS 单任务流程：已有 SRT 输入、三模式输出、归档、识别路径串接（全部不用 GPU）。"""
+"""单任务流程：已有 SRT 输入、三模式输出、归档、供应商识别路径串接（不联网）。"""
 from __future__ import annotations
 
 import json
@@ -24,10 +24,20 @@ SAMPLE_SRT = """1
 
 def _cfg(mode: str = "zh") -> dict:
     return {
-        "subtitle": {"lang_tag": "zh", "output_mode": mode, "conflict": "skip"},
-        "moss": {"filter_vocalisations": False},
-        "translate": {"backend": "openai", "target_lang": "简体中文", "openai.base_url": "http://x/v1",
-                       "openai.model": "t"},
+        "providers": [
+            {"id": "p1", "name": "测试供应商", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"},
+        ],
+        "roles": {
+            "transcription": {"provider": "p1", "model": "asr"},
+            "translation": {"provider": "p1", "model": "mt"},
+            "proofread": {"provider": "", "model": ""},
+        },
+        "subtitle": {"lang_tag": "zh", "output_mode": mode, "conflict": "skip",
+                     "filter_vocalisations": False},
+        "transcribe": {"chunk_target_s": 180, "language": "ja", "prompt": ""},
+        "translate": {"target_lang": "简体中文", "timeout_s": 60, "cache_enabled": True,
+                      "openai.json_schema": True, "openai.batch_size": 40},
+        "polish": {"batch_lines": 60, "timeout_s": 600},
     }
 
 

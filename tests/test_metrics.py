@@ -2,7 +2,7 @@
 
 Run: python3 tests/test_metrics.py
 覆盖：
-- gauge 值（jobs_total/files_total/file_progress/engine_batch/model_loaded）
+- gauge 值（jobs_total/files_total/file_progress/engine_batch）
 - Counter 单调 + 终态去重（重复渲染不重复计；job 弹出后不丢）
 - Histogram 桶/count/sum
 - label 转义（文件名含引号）
@@ -28,10 +28,9 @@ from jav_scribe.core.task import Job, Task, TaskPhase, TaskStatus  # noqa: E402
 
 
 class FakeEngine:
-    def __init__(self, jobs=None, cfg=None, model_loaded=False) -> None:
+    def __init__(self, jobs=None, cfg=None) -> None:
         self.jobs = jobs or []
-        self.cfg = cfg or {"infer": {"max_batch_size": 8}}
-        self.model_loaded = model_loaded
+        self.cfg = cfg or {}
 
 
 def _task(name: str, status: TaskStatus, progress: float = 0.0,
@@ -66,7 +65,7 @@ def test_gauges_and_progress() -> None:
     ])
     done_job.finished = now
     reg = M.MetricsRegistry()
-    out = _parse(reg.render(FakeEngine(jobs=[running, done_job], model_loaded=True)))
+    out = _parse(reg.render(FakeEngine(jobs=[running, done_job])))
     assert out['javscribe_jobs_total{status="running"}'] == "1"
     assert out['javscribe_jobs_total{status="finished"}'] == "1"
     assert out['javscribe_files_total{status="running"}'] == "2"
@@ -75,8 +74,9 @@ def test_gauges_and_progress() -> None:
     assert 'javscribe_file_progress{job_id="j-run",file="a.mp4"}' in out
     assert out['javscribe_file_progress{job_id="j-run",file="a.mp4"}'] == "0.42"
     assert out["javscribe_engine_batch_active"] == "2"
-    assert out["javscribe_engine_batch_max"] == "8"
-    assert out["javscribe_model_loaded"] == "1"
+    # 本地模型相关指标已移除
+    assert "javscribe_model_loaded" not in out
+    assert "javscribe_engine_batch_max" not in out
 
 
 def test_counters_monotonic_and_dedup() -> None:
@@ -167,8 +167,7 @@ def test_http_route_no_auth_text_format() -> None:
             assert resp.status == 200
             assert "text/plain" in ctype and "0.0.4" in ctype
             assert "# TYPE javscribe_jobs_total gauge" in body
-            assert "javscribe_engine_batch_max 8" in body
-            assert "javscribe_model_loaded 0" in body
+            assert "javscribe_model_loaded" not in body
         finally:
             http.stop()
 

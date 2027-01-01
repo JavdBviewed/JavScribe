@@ -1,14 +1,13 @@
-"""Optional LLM polish pass for generated subtitles (OFF by default).
+"""Optional LLM proofread pass for generated subtitles.
 
-Calls any OpenAI-compatible chat endpoint (a self-hosted Ollama/vLLM
-instance, a commercial API, ...). Batches SRT blocks, asks the model
-to fix mistranslations / awkward phrasing while preserving the line count and
-all timecodes, then validates and writes back atomically.
+Only used when 「设置 → 模型」里配置了校对（proofread）用途的供应商。
+Batches SRT blocks, asks the model to fix mistranslations / awkward phrasing
+while preserving the line count and all timecodes, then validates and writes
+back atomically.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 import urllib.request
 from dataclasses import dataclass
@@ -33,16 +32,6 @@ class PolishConfig:
     model: str
     batch_lines: int = 60
     timeout_s: int = 600
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "PolishConfig":
-        return cls(
-            base_url=(d.get("base_url") or "").rstrip("/"),
-            api_key=d.get("api_key") or os.environ.get("JAVSCRIBE_LLM_API_KEY", ""),
-            model=d.get("model") or "",
-            batch_lines=int(d.get("batch_lines", 60)),
-            timeout_s=int(d.get("timeout_s", 600)),
-        )
 
     @property
     def usable(self) -> bool:

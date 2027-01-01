@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 ROLE_TRANSCRIPTION = "transcription"
 ROLE_TRANSLATION = "translation"

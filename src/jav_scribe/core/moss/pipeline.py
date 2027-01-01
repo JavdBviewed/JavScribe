@@ -1,6 +1,6 @@
-"""MOSS 单任务流程：原文轨（识别或已有 SRT）→ 整理 → 翻译 → 渲染 → 归档。
+"""单任务流程：原文轨（供应商识别或已有 SRT）→ 整理 → 翻译 → 渲染 → 归档。
 
-对外只有 :func:`run_moss_task`，由 Engine 的新引擎分支调用；任务状态、进度、
+对外只有 :func:`run_moss_task`，由 Engine 调用；任务状态、进度、
 取消与收尾仍由 Engine 负责。这里不写最终交付文件名，只产出引擎输出文件，
 交给 `finalize` 统一改成 <片名>.<语言>.srt。
 """
@@ -17,7 +17,7 @@ from .cache import MossCache
 from .errors import JobCancelledError
 from .planner import plan_source_cues
 from .srt import build_srt_and_bilingual_records, load_srt_file, write_srt_file
-from .translate import TranslateSettings, translate_cues
+from .translate import TranslateSettings, configured_target_lang, translate_cues
 
 MODES = ("zh", "ja_only", "bilingual")
 
@@ -120,7 +120,7 @@ def run_moss_task(
     phase = on_phase or (lambda _p: None)
     progress = on_progress or (lambda _f, _d: None)
     mode = configured_mode(cfg)
-    target_lang = TranslateSettings.from_cfg(cfg).target_lang
+    target_lang = configured_target_lang(cfg)
     _check_cancel(cancel_check)
 
     if source.suffix.lower() == ".srt":
@@ -138,10 +138,7 @@ def run_moss_task(
         duration_s = float(result.get("duration_s") or 0.0)
         segments = result.get("segments") or []
         sub_cfg = cfg.get("subtitle") or {}
-        moss_cfg = cfg.get("moss") or {}
-        filter_v = sub_cfg.get("filter_vocalisations")
-        if filter_v is None:
-            filter_v = moss_cfg.get("filter_vocalisations", False)
+        filter_v = sub_cfg.get("filter_vocalisations", False)
         cues = plan_source_cues(
             segments,
             max_source_chars=32,

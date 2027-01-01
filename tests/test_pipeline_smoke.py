@@ -1,13 +1,15 @@
-"""Smoke tests: fake ChickenRice stdout -> Engine -> finalize.
+"""Smoke tests: 假供应商转写 → Engine → finalize；以及 SRT 防御性清洗。
 
-No models/GPU needed. Run:  python3 tests/test_pipeline_smoke.py
+不联网、不需要模型。Run:  python3 tests/test_pipeline_smoke.py
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import time
-from textwrap import dedent
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -16,10 +18,7 @@ from jav_scribe.core.engine import Engine  # noqa: E402
 from jav_scribe.core.progress_api import ProgressHTTP  # noqa: E402
 from jav_scribe.core.task import Job, Task, TaskStatus, new_job_id  # noqa: E402
 from jav_scribe.core.finalize import finalize_one  # noqa: E402
-
-import json  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+from fake_provider import install_fake_provider, provider_cfg  # noqa: E402
 
 
 def _http_post(url: str) -> tuple[int, dict]:
@@ -31,108 +30,25 @@ def _http_post(url: str) -> tuple[int, dict]:
         return ex.code, json.loads(ex.read().decode())
 
 
-def _base_cfg(fake: Path) -> dict:
-    return {
-        "infer": {
-            "command": f"{sys.executable} {fake}",
-            "model": "models",
-            "device": "cpu",
-            "log_level": "DEBUG",
+def _base_cfg() -> dict:
+    return provider_cfg(
+        subtitle={
+            "formats": ["srt"], "lang_tag": "zh", "naming": "rename", "output_dir": None,
+            "skip_if_exists": True, "overwrite": False, "tag_formats": ["srt"],
         },
-        "subtitle": {
-            "formats": ["srt"],
-            "lang_tag": "zh",
-            "naming": "rename",
-            "output_dir": None,
-            "skip_if_exists": True,
-            "overwrite": False,
-            "tag_formats": ["srt"],
-        },
-        "polish": {"enabled": False},
-        "emby": {"enabled": False},
-        "jasna": {"enabled": False},
-    }
+    )
 
 
-# Fake engine #1: honest logging (writes exactly what it announces)
-FAKE_OK = (
-    "import sys, pathlib\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("找到 %d 个文件待处理" % len(files))\n'
-    'print("正在加载 Whisper 模型")\n'
-    'print("模型运行精度：float16，设备：cuda")\n'
-    'print("增强 VAD 已激活")\n'
-    "for i, f in enumerate(files, 1):\n"
-    '    print("正在翻译 (%d/%d)：%s" % (i, len(files), f))\n'
-    '    print("时长：1小时2分钟 → 30分钟")\n'
-    '    print("[0:30 --> 1:00] こんにちは")\n'
-    '    print("[1:30 --> 2:00] 再见")\n'
-    "    out = pathlib.Path(f).with_suffix('.srt')\n"
-    '    out.write_text("1\\n00:00:30,000 --> 00:01:00,000\\n你好\\n\\n2\\n00:01:30,000 --> 00:02:00,000\\n再见\\n", encoding="utf-8")\n'
-    '    print("正在写入：%s" % out)\n'
-    'print("全部完成")\n'
-)
-
-# Fake engine #2: logs a path that differs from what it writes
-# (drops the container extension in the real file name)
-FAKE_LIE = (
-    "import sys, pathlib\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    "for f in files:\n"
-    "    p = pathlib.Path(f)\n"
-    '    print("正在翻译 (1/1)：%s" % f)\n'
-    '    print("时长：1小时2分钟 → 30分钟")\n'
-    '    print("[0:30 --> 1:00] テスト")\n'
-    "    (p.parent / (p.stem + '.srt')).write_text('x\\n00:00:30,000 --> 00:01:00,000\\n你好\\n', encoding='utf-8')\n"
-    '    print("正在写入：%s.srt" % p)  # logs full name + .srt, wrote <stem>.srt\n'
-)
-
-# Fake engine #3: English stdout (ChickenRice v1.9 inside Docker / EN locale)
-FAKE_EN = (
-    "import sys, pathlib\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("Loading Whisper model...")\n'
-    'print("Found %d files to process" % len(files))\n'
-    "for i, f in enumerate(files, 1):\n"
-    '    print("Processing (translate) (%d/%d): %s" % (i, len(files), f))\n'
-    '    print("Duration: 30.00s")\n'
-    '    print("[0:30 --> 1:00] konnichiwa")\n'
-    "    out = pathlib.Path(f).with_suffix('.srt')\n"
-    "    out.write_text('1\\n00:00:30,000 --> 00:01:00,000\\nnihao\\n', encoding='utf-8')\n"
-    '    print("Writing: %s" % out)\n'
-)
-
-
-# Fake engine #4: slow start (sleeps before writing) — for cross-job dedup
-FAKE_SLOW = (
-    "import sys, pathlib, time\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("正在加载 Whisper 模型")\n'
-    "time.sleep(0.6)\n"
-    "for i, f in enumerate(files, 1):\n"
-    '    print("正在翻译 (%d/%d)：%s" % (i, len(files), f))\n'
-    "    out = pathlib.Path(f).with_suffix('.srt')\n"
-    "    out.write_text('1\\n00:00:30,000 --> 00:01:00,000\\n你好\\n', encoding='utf-8')\n"
-    '    print("正在写入：%s" % out)\n'
-    'print("全部完成")\n'
-)
-
-
-def _write_fake(tmp: Path, code: str) -> Path:
-    fake = tmp / "fake_infer.py"
-    fake.write_text(code, encoding="utf-8")
-    return fake
-
-
-def test_run_and_finalize() -> None:
+def test_run_and_finalize(monkeypatch) -> None:
+    install_fake_provider(monkeypatch, srt_text="1\n00:00:30,000 --> 00:01:00,000\n你好\n")
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_OK)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.DONE, job.files[0].to_dict()
-        assert job.files[0].duration_s == 3720.0, job.files[0].duration_s
+        assert job.files[0].duration_s == 1.0, job.files[0].duration_s
         zh = video.with_name("demo.zh.srt")
         assert zh.is_file(), f"missing {zh}"
         text = zh.read_text(encoding="utf-8")
@@ -141,25 +57,27 @@ def test_run_and_finalize() -> None:
         print("  test_run_and_finalize OK")
 
 
-def test_skip_if_exists() -> None:
+def test_skip_if_exists(monkeypatch) -> None:
+    install_fake_provider(monkeypatch)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
         video.with_name("demo.zh.srt").write_text("已有字幕\n", encoding="utf-8")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_OK)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.SKIPPED, job.files[0].to_dict()
         print("  test_skip_if_exists OK")
 
 
-def test_overwrite() -> None:
+def test_overwrite(monkeypatch) -> None:
+    install_fake_provider(monkeypatch, srt_text="1\n00:00:30,000 --> 00:01:00,000\n你好\n")
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
         video.with_name("demo.zh.srt").write_text("旧字幕\n", encoding="utf-8")
-        cfg = _base_cfg(_write_fake(tmp, FAKE_OK))
+        cfg = _base_cfg()
         cfg["subtitle"]["skip_if_exists"] = False
         cfg["subtitle"]["overwrite"] = True
         engine = Engine(cfg, log=lambda s: None, profile="test")
@@ -169,21 +87,22 @@ def test_overwrite() -> None:
         print("  test_overwrite OK")
 
 
-def test_retry_skipped_regenerates() -> None:
+def test_retry_skipped_regenerates(monkeypatch) -> None:
     """「仍要重新生成」：跳过的文件删旧字幕、重新入队并真正产出。"""
+    install_fake_provider(monkeypatch, srt_text="1\n00:00:30,000 --> 00:01:00,000\n你好\n")
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
         zh = video.with_name("demo.zh.srt")
         zh.write_text("旧字幕\n", encoding="utf-8")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_OK)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.SKIPPED, job.files[0].to_dict()
         # 跳过消息带完整路径
         assert str(zh) in job.files[0].message, job.files[0].message
         # 无跳过文件时 retry 返回 None
-        done_job = engine.submit([tmp / "none"], run_in_thread=False)  # 文件不存在 → 失败，非跳过
+        done_job = engine.submit([tmp / "none"], run_in_thread=False)
         assert engine.retry_job(done_job.id) is None
         # retry：删旧字幕 + 新任务完成
         new_job = engine.retry_job(job.id)
@@ -201,15 +120,16 @@ def test_retry_skipped_regenerates() -> None:
         print("  test_retry_skipped_regenerates OK")
 
 
-def test_retry_api_status_codes() -> None:
+def test_retry_api_status_codes(monkeypatch) -> None:
     """retry 端点状态码：未知任务 404 / 无跳过文件 409 / 有跳过文件 201。"""
+    install_fake_provider(monkeypatch)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
         zh = video.with_name("demo.zh.srt")
         zh.write_text("旧字幕\n", encoding="utf-8")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_OK)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         httpd = ProgressHTTP(engine, host="127.0.0.1", port=0, inbox_dir=tmp)
         httpd.start()
         base = f"http://127.0.0.1:{httpd.server.server_address[1]}"
@@ -218,7 +138,7 @@ def test_retry_api_status_codes() -> None:
             assert code == 404 and body.get("ok") is False, (code, body)
             # 已知任务但无跳过文件 → 409
             plain = engine.submit([video], run_in_thread=False)  # 有字幕 → skipped
-            plain2 = engine.submit([tmp / "ghost.mkv"], run_in_thread=False)  # 失败，非跳过
+            plain2 = engine.submit([tmp / "ghost.mkv"], run_in_thread=False)
             code, body = _http_post(f"{base}/jobs/{plain2.id}/retry")
             assert code == 409 and body.get("ok") is False, (code, body)
             # 有跳过文件 → 201 + 新 job_id
@@ -231,47 +151,15 @@ def test_retry_api_status_codes() -> None:
         print("  test_retry_api_status_codes OK")
 
 
-def test_mismatched_log_path() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        video = tmp / "demo.mkv"
-        video.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_LIE)), log=lambda s: None, profile="test")
-        job = engine.submit([video], run_in_thread=False)
-        assert job.files[0].status == TaskStatus.DONE, job.files[0].to_dict()
-        zh = video.with_name("demo.zh.srt")
-        assert zh.is_file(), f"missing {zh}"
-        print("  test_mismatched_log_path OK")
-
-
-def test_run_and_finalize_english_log() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        video = tmp / "demo.mkv"
-        video.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_EN)), log=lambda s: None, profile="test")
-        job = engine.submit([video], run_in_thread=False)
-        assert job.files[0].status == TaskStatus.DONE, job.files[0].to_dict()
-        assert job.files[0].duration_s == 30.0, job.files[0].duration_s
-        zh = video.with_name("demo.zh.srt")
-        assert zh.is_file(), f"missing {zh}"
-        assert not video.with_suffix(".srt").exists()
-        print("  test_run_and_finalize_english_log OK")
-
-
-# ---------------------------------------------------------------------------
-# 批量收尾 / 去重 / 孤儿清理
-# ---------------------------------------------------------------------------
-
-def test_batch_two_files_no_skip_overwrite() -> None:
-    """一个任务里多个文件随同一批次推理一次收尾后，循环回到后续文件时
-    不得把已 DONE 的任务覆写成 SKIPPED「已存在」（PENDING 守卫）。"""
+def test_batch_two_files_no_skip_overwrite(monkeypatch) -> None:
+    """一个任务里多个文件依次处理，已 DONE 的文件不得被覆写成 SKIPPED「已存在」。"""
+    install_fake_provider(monkeypatch)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         v1, v2 = tmp / "a.mkv", tmp / "b.mkv"
         v1.write_bytes(b"fake")
         v2.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_OK)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job = engine.submit([v1, v2], run_in_thread=False)
         for t in job.files:
             assert t.status == TaskStatus.DONE, t.to_dict()
@@ -281,16 +169,16 @@ def test_batch_two_files_no_skip_overwrite() -> None:
         print("  test_batch_two_files_no_skip_overwrite OK")
 
 
-def test_cross_job_dedup() -> None:
-    """同一文件正在被任务 A 处理时，并发的任务 B 直接跳过（不重复推理），
-    A 正常完成，占位随后释放。"""
+def test_cross_job_dedup(monkeypatch) -> None:
+    """同一文件正在被任务 A 处理时，并发的任务 B 直接跳过（不重复处理）。"""
+    install_fake_provider(monkeypatch, delay=0.6)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_SLOW)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job_a = engine.submit([video], run_in_thread=True)
-        time.sleep(0.3)  # A 正在跑 fake（0.6s 睡眠窗口内），文件已被 claim
+        time.sleep(0.3)  # A 正在假的 0.6s 等待窗口内，文件已被 claim
         job_b = Job(id=new_job_id(), files=[Task(path=video)], source_kind="local", label="dup")
         engine._pipeline(job_b)  # 模拟并发管线
         assert job_b.files[0].status == TaskStatus.SKIPPED, job_b.files[0].to_dict()
@@ -607,26 +495,17 @@ def test_sanitize_file_roundtrip() -> None:
     print("  test_sanitize_file_roundtrip OK")
 
 
-# Fake engine #3: 写出负时间戳 srt（模拟 faster-whisper translate 首段异常）
-FAKE_NEG = (
-    "import sys, pathlib\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    "for i, f in enumerate(files, 1):\n"
-    '    print("正在翻译 (%d/%d)：%s" % (i, len(files), f))\n'
-    "    p = pathlib.Path(f)\n"
-    '    out = p.with_suffix(".srt")\n'
-    '    out.write_text("1\\n-1:45:55,320 --> 00:00:23,880\\n甲\\n\\n2\\n00:00:09,300 --> 00:00:15,660\\n乙\\n\\n", encoding="utf-8")\n'
-    '    print("正在写入：%s" % out)\n'
-)
-
-
-def test_run_finalize_sanitizes_negative() -> None:
-    """端到端：引擎写出负时间戳 → finalize 落位的 zh.srt 必须合法。"""
+def test_run_finalize_sanitizes_negative(monkeypatch) -> None:
+    """端到端：链路写出负时间戳 → finalize 落位的 zh.srt 必须合法。"""
+    install_fake_provider(
+        monkeypatch,
+        srt_text="1\n-1:45:55,320 --> 00:00:23,880\n甲\n\n2\n00:00:09,300 --> 00:00:15,660\n乙\n\n",
+    )
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        engine = Engine(_base_cfg(_write_fake(tmp, FAKE_NEG)), log=lambda s: None, profile="test")
+        engine = Engine(_base_cfg(), log=lambda s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.DONE, job.files[0].to_dict()
         zh = video.with_name("demo.zh.srt")
@@ -666,33 +545,4 @@ def test_watch_stability() -> None:
 
 
 if __name__ == "__main__":
-    test_run_and_finalize()
-    test_skip_if_exists()
-    test_overwrite()
-    test_mismatched_log_path()
-    test_run_and_finalize_english_log()
-    test_retry_skipped_regenerates()
-    test_retry_api_status_codes()
-    test_sanitize_evidence_pattern()
-    test_sanitize_valid_passthrough()
-    test_sanitize_unparseable_untouched()
-    test_sanitize_end_negative_and_inverted()
-    test_sanitize_file_roundtrip()
-    test_sanitize_long_covered_dropped()
-    test_sanitize_long_isolated_kept()
-    test_sanitize_overlap_truncated()
-    test_sanitize_same_start_keeps_finer()
-    test_sanitize_same_start_short_truncates_to_drop()
-    test_sanitize_overlap_idempotent()
-    test_collapse_token_runs()
-    test_collapse_in_token()
-    test_collapse_srt_integration_idempotent()
-    test_split_cue_units()
-    test_sanitize_split_long_cue_idempotent()
-    test_sanitize_legacy_marker_format()
-    test_run_finalize_sanitizes_negative()
-    test_watch_stability()
-    test_batch_two_files_no_skip_overwrite()
-    test_cross_job_dedup()
-    test_finalize_skip_removes_raw()
-    print("ALL SMOKE TESTS PASSED")
+    print("请用 pytest 运行本文件")

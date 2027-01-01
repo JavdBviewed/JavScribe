@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import jav_scribe.core.subprobe as subprobe  # noqa: E402
 from jav_scribe.core.engine import Engine  # noqa: E402
+from fake_provider import install_fake_provider, provider_cfg  # noqa: E402
 from jav_scribe.core.finalize import (  # noqa: E402
     append_javscribe_marker,
     javscribe_marker_info,
@@ -347,46 +348,25 @@ def test_watch_filters_embedded_target() -> None:
 # engine：内嵌跳过 / retry 放行 / 指纹写入
 # ---------------------------------------------------------------------------
 
-def _engine_cfg(tmp: Path, code: str, sub_extra: dict | None = None) -> dict:
-    fake = tmp / "fake_infer.py"
-    fake.write_text(code, encoding="utf-8")
-    cfg = {
-        "infer": {"command": f"{sys.executable} {fake}", "model": "models",
-                  "device": "cpu", "log_level": "DEBUG"},
-        "subtitle": {
-            "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
-            "output_dir": None, "skip_if_exists": True, "overwrite": False,
-            "tag_formats": ["srt"], "skip_embedded": "target",
-            "embedded_langs": ["zh"], "marker": True,
-        },
-        "polish": {"enabled": False},
-        "emby": {"enabled": False},
-        "jasna": {"enabled": False},
+def _engine_cfg(sub_extra: dict | None = None) -> dict:
+    sub = {
+        "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
+        "output_dir": None, "skip_if_exists": True, "overwrite": False,
+        "tag_formats": ["srt"], "skip_embedded": "target",
+        "embedded_langs": ["zh"], "marker": True,
     }
     if sub_extra:
-        cfg["subtitle"].update(sub_extra)
-    return cfg
+        sub.update(sub_extra)
+    return provider_cfg(subtitle=sub)
 
 
-_FAKE_OK = (
-    "import sys, pathlib\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("找到 %d 个文件待处理" % len(files))\n'
-    "for i, f in enumerate(files, 1):\n"
-    '    print("正在翻译 (%d/%d)：%s" % (i, len(files), f))\n'
-    "    out = pathlib.Path(f).with_suffix('.srt')\n"
-    '    out.write_text("1\\n00:00:30,000 --> 00:01:00,000\\n你好\\n", encoding="utf-8")\n'
-    '    print("正在写入：%s" % out)\n'
-    'print("全部完成")\n'
-)
-
-
-def test_engine_skips_embedded_target() -> None:
+def test_engine_skips_embedded_target(monkeypatch) -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        cfg = _engine_cfg(tmp, _FAKE_OK)
+        cfg = _engine_cfg()
+        install_fake_provider(monkeypatch)
         engine = Engine(cfg, log=lambda _s: None, profile="test")
         orig = subprobe._run_ffprobe
         subprobe._run_ffprobe = lambda p: [{"codec": "subrip", "language": "chi"}]
@@ -403,7 +383,7 @@ def test_engine_skips_embedded_target() -> None:
     print("  test_engine_skips_embedded_target OK")
 
 
-def test_engine_mixed_batch_skip_checks_not_bypassed() -> None:
+def test_engine_mixed_batch_skip_checks_not_bypassed(monkeypatch) -> None:
     """回归：批量推理会把全部 PENDING 文件拉进首批，若跳过检查滞后于批次，
     排在可处理文件之后的「内嵌目标语言 / 已存在字幕」文件会被顺带生成。
     预检必须在任何推理前完成。"""
@@ -416,7 +396,8 @@ def test_engine_mixed_batch_skip_checks_not_bypassed() -> None:
         ext = tmp / "ext.mkv"
         ext.write_bytes(b"fake")
         ext.with_name("ext.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n已有\n", encoding="utf-8")
-        cfg = _engine_cfg(tmp, _FAKE_OK)
+        cfg = _engine_cfg()
+        install_fake_provider(monkeypatch)
         engine = Engine(cfg, log=lambda _s: None, profile="test")
 
         def fake_probe(path):
@@ -445,13 +426,14 @@ def test_engine_mixed_batch_skip_checks_not_bypassed() -> None:
     print("  test_engine_mixed_batch_skip_checks_not_bypassed OK")
 
 
-def test_engine_processes_ja_embedded() -> None:
+def test_engine_processes_ja_embedded(monkeypatch) -> None:
     """内嵌 ja 不挡 zh 生成（JAV 库主场景）。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        engine = Engine(_engine_cfg(tmp, _FAKE_OK), log=lambda _s: None, profile="test")
+        install_fake_provider(monkeypatch)
+        engine = Engine(_engine_cfg(), log=lambda _s: None, profile="test")
         orig = subprobe._run_ffprobe
         subprobe._run_ffprobe = lambda p: [{"codec": "hdmv_pgs_subtitle", "language": "jpn"}]
         try:
@@ -463,13 +445,14 @@ def test_engine_processes_ja_embedded() -> None:
     print("  test_engine_processes_ja_embedded OK")
 
 
-def test_engine_retry_embedded_forces_regenerate() -> None:
+def test_engine_retry_embedded_forces_regenerate(monkeypatch) -> None:
     """「仍要重新生成」对内嵌跳过的任务：放行内嵌判定、真正产出。"""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fake")
-        engine = Engine(_engine_cfg(tmp, _FAKE_OK), log=lambda _s: None, profile="test")
+        install_fake_provider(monkeypatch)
+        engine = Engine(_engine_cfg(), log=lambda _s: None, profile="test")
         orig = subprobe._run_ffprobe
         subprobe._run_ffprobe = lambda p: [{"codec": "subrip", "language": "chi"}]
         try:
@@ -494,12 +477,13 @@ def test_engine_retry_embedded_forces_regenerate() -> None:
     print("  test_engine_retry_embedded_forces_regenerate OK")
 
 
-def test_engine_marker_written_and_marker_off() -> None:
+def test_engine_marker_written_and_marker_off(monkeypatch) -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         video = tmp / "demo.mkv"
         video.write_bytes(b"fakefake")  # 8 字节，指纹里可核对
-        engine = Engine(_engine_cfg(tmp, _FAKE_OK), log=lambda _s: None, profile="test")
+        install_fake_provider(monkeypatch)
+        engine = Engine(_engine_cfg(), log=lambda _s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.DONE
         zh = video.with_name("demo.zh.srt")
@@ -517,7 +501,8 @@ def test_engine_marker_written_and_marker_off() -> None:
         tmp = Path(td)
         video = tmp / "demo2.mkv"
         video.write_bytes(b"fakefake")
-        engine = Engine(_engine_cfg(tmp, _FAKE_OK, {"marker": False}),
+        install_fake_provider(monkeypatch)
+        engine = Engine(_engine_cfg({"marker": False}),
                         log=lambda _s: None, profile="test")
         job = engine.submit([video], run_in_thread=False)
         assert job.files[0].status == TaskStatus.DONE
@@ -526,7 +511,7 @@ def test_engine_marker_written_and_marker_off() -> None:
     print("  test_engine_marker_written_and_marker_off OK")
 
 
-def test_inbox_upload_audio_sha1_in_marker() -> None:
+def test_inbox_upload_audio_sha1_in_marker(monkeypatch) -> None:
     """远程 inbox 上传（<sha1>.opus）：指纹 audio_sha1 = 文件名 stem。"""
     import hashlib
 
@@ -535,7 +520,8 @@ def test_inbox_upload_audio_sha1_in_marker() -> None:
         sha = hashlib.sha1(b"opus-bytes").hexdigest()
         audio = tmp / f"{sha}.opus"
         audio.write_bytes(b"opus-bytes")
-        engine = Engine(_engine_cfg(tmp, _FAKE_OK), log=lambda _s: None, profile="test")
+        install_fake_provider(monkeypatch)
+        engine = Engine(_engine_cfg(), log=lambda _s: None, profile="test")
         job = engine.submit([audio], source_kind="remote", label="testsrc", run_in_thread=False)
         assert job.files[0].status == TaskStatus.DONE, job.files[0].to_dict()
         zh = audio.with_name(f"{sha}.zh.srt")

@@ -1,7 +1,7 @@
-"""转译并发（worker 池 + 多模型实例）测试。
+"""转写并发（worker 池）测试。
 
-用「慢启动」假推理引擎（加载模型时 sleep）观测同一时刻 RUNNING 的任务数，
-验证串行默认 / 并发派发 / 热调并发 / 挂起跳过 / 取消补位 / 模型 gauge / stop。
+用「慢响应」的假供应商转写（猴补丁 run_moss_task）观测同一时刻 RUNNING 的任务数，
+验证串行默认 / 并发派发 / 热调并发 / 挂起跳过 / 取消补位 / stop。
 
 Run: python3 tests/test_concurrency.py  （或随 pytest 收集）
 """
@@ -15,60 +15,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from jav_scribe.core.engine import Engine  # noqa: E402
-from jav_scribe.core.progress_api import (  # noqa: E402
-    ConfigError,
-    validate_config_updates,
-)
 from jav_scribe.core.task import TaskStatus  # noqa: E402
-
-# 假引擎：模型加载阶段 sleep 1.2s，给并发观测留窗口
-FAKE_SLOW = (
-    "import sys, pathlib, time\n"
-    "files = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
-    'print("正在加载 Whisper 模型")\n'
-    "time.sleep(1.2)\n"
-    "for f in files:\n"
-    "    p = pathlib.Path(f)\n"
-    '    print("正在翻译 (1/1)：%s" % f)\n'
-    '    print("Duration: 30.00s")\n'
-    "    out = p.with_suffix('.srt')\n"
-    "    out.write_text('1\\n00:00:30,000 --> 00:01:00,000\\n你好\\n', encoding='utf-8')\n"
-    '    print("Writing: %s" % out)\n'
-    'print("全部完成")\n'
-)
+from fake_provider import install_fake_provider, provider_cfg  # noqa: E402
 
 
-def _write_fake(tmp: Path, code: str) -> Path:
-    fake = tmp / "fake_infer_slow.py"
-    fake.write_text(code, encoding="utf-8")
-    return fake
-
-
-def _base_cfg(fake: Path, concurrency: int | None = None) -> dict:
-    cfg = {
-        "infer": {
-            "command": f"{sys.executable} {fake}",
-            "model": "models",
-            "device": "cpu",
-            "log_level": "DEBUG",
-            # 本文件测并发池语义：钉 coalesce=1（=现行为），隔离「队列并入在跑进程」变量
-            "coalesce_max_jobs": 1,
-        },
-        "subtitle": {
-            "formats": ["srt"],
-            "lang_tag": "zh",
-            "naming": "rename",
-            "output_dir": None,
-            "skip_if_exists": True,
-            "overwrite": False,
-            "tag_formats": ["srt"],
-        },
-        "polish": {"enabled": False},
-        "emby": {"enabled": False},
-        "jasna": {"enabled": False},
-    }
+def _cfg(concurrency: int | None = None) -> dict:
+    cfg = provider_cfg()
     if concurrency is not None:
-        cfg["infer"]["concurrency"] = concurrency
+        cfg["transcribe"]["concurrency"] = concurrency
     return cfg
 
 
@@ -108,13 +62,13 @@ def _observed_max_running(engine: Engine, stop_when, timeout: float = 60.0) -> i
     raise AssertionError("观测超时")
 
 
-def test_default_serial() -> None:
+def test_default_serial(monkeypatch) -> None:
     """未配置并发 → 串行：两任务任何时刻最多 1 个 RUNNING，且都完成。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv")
-        engine = Engine(_base_cfg(fake), log=lambda s: None)
+        engine = Engine(_cfg(), log=lambda s: None)
         try:
             assert engine.concurrency == 1
             j1 = engine.submit([v1])
@@ -128,13 +82,13 @@ def test_default_serial() -> None:
     print("  test_default_serial OK")
 
 
-def test_parallel_two() -> None:
+def test_parallel_two(monkeypatch) -> None:
     """concurrency=2 → 两个慢任务真正并行（峰值 RUNNING=2）。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=2), log=lambda s: None)
+        engine = Engine(_cfg(concurrency=2), log=lambda s: None)
         try:
             j1 = engine.submit([v1])
             j2 = engine.submit([v2])
@@ -147,21 +101,21 @@ def test_parallel_two() -> None:
     print("  test_parallel_two OK")
 
 
-def test_hot_concurrency_change() -> None:
+def test_hot_concurrency_change(monkeypatch) -> None:
     """运行中热调 1→2：首任务跑完后，后续两任务并行。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2, v3 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv"), _mk_video(tmp, "c.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=1), log=lambda s: None)
+        engine = Engine(_cfg(concurrency=1), log=lambda s: None)
         try:
             j1 = engine.submit([v1])
             j2 = engine.submit([v2])
             j3 = engine.submit([v3])
-            # 首任务开跑后（模型加载期）把并发提到 2
+            # 首任务开跑后把并发提到 2
             while not j1.files[0].started:
                 time.sleep(0.02)
-            engine.cfg["infer"]["concurrency"] = 2
+            engine.cfg["transcribe"]["concurrency"] = 2
             peak = _observed_max_running(engine, lambda: j1.done and j2.done and j3.done)
             assert peak == 2, f"热调后应观察到并行 2，峰值 {peak}"
             for j in (j1, j2, j3):
@@ -171,13 +125,13 @@ def test_hot_concurrency_change() -> None:
     print("  test_hot_concurrency_change OK")
 
 
-def test_paused_job_skipped_in_pool() -> None:
+def test_paused_job_skipped_in_pool(monkeypatch) -> None:
     """并发=1：队头任务被挂起时，worker 应越过它取下一个任务。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2, v3 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv"), _mk_video(tmp, "c.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=1), log=lambda s: None)
+        engine = Engine(_cfg(concurrency=1), log=lambda s: None)
         try:
             j1 = engine.submit([v1])
             j2 = engine.submit([v2])
@@ -201,26 +155,18 @@ def test_paused_job_skipped_in_pool() -> None:
     print("  test_paused_job_skipped_in_pool OK")
 
 
-def test_pause_commit_race() -> None:
-    """竞态回归：pause 与开跑提交（committed）同锁互斥。
-
-    j1 结束后，drain 弹出 j2 → 起线程 → _pipeline 开跑门提交，这个交接窗口
-    只有微秒级。反复在窗口两侧抢 pause，断言不变式：
-      - 返回 "paused"  → 任务必须保持 PENDING（绝不照常跑完）
-      - 返回 "running" → 任务必须已真实开跑
-    两种结局都是合法状态；「paused 成功但任务照跑」才是 bug。
-    """
-    fast = FAKE_SLOW.replace("time.sleep(1.2)", "time.sleep(0.15)")
+def test_pause_commit_race(monkeypatch) -> None:
+    """竞态回归：pause 与开跑提交（committed）同锁互斥。"""
+    install_fake_provider(monkeypatch, delay=0.15)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, fast)
         saw_paused = saw_running = False
         for _ in range(40):
             d = tmp / f"iter{time.time_ns()}"
             d.mkdir(parents=True, exist_ok=True)
             v1 = _mk_video(d, "a.mkv")
             v2 = _mk_video(d, "b.mkv")
-            engine = Engine(_base_cfg(fake, concurrency=1), log=lambda s: None)
+            engine = Engine(_cfg(concurrency=1), log=lambda s: None)
             try:
                 j1 = engine.submit([v1])
                 j2 = engine.submit([v2])
@@ -233,8 +179,6 @@ def test_pause_commit_race() -> None:
                             assert j2.files[0].status == TaskStatus.PENDING, "paused 成功必须保持排队"
                             saw_paused = True
                         elif res == "running":
-                            # 合法：已越过开跑门（预检阶段 started 可能未置），
-                            # 契约是「绝不再可挂起」——下方等待其正常跑完即验证
                             saw_running = True
                         else:
                             raise AssertionError(f"意外返回: {res}")
@@ -251,13 +195,13 @@ def test_pause_commit_race() -> None:
     print("  test_pause_commit_race OK")
 
 
-def test_cancel_queued_releases_slot() -> None:
+def test_cancel_queued_releases_slot(monkeypatch) -> None:
     """并发=1：取消排队任务后，其后的任务应立即补位（不等 worker 结束）。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2, v3 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv"), _mk_video(tmp, "c.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=1), log=lambda s: None)
+        engine = Engine(_cfg(concurrency=1), log=lambda s: None)
         try:
             j1 = engine.submit([v1])
             j2 = engine.submit([v2])
@@ -265,7 +209,7 @@ def test_cancel_queued_releases_slot() -> None:
             while not j1.files[0].started:
                 time.sleep(0.02)
             assert engine.cancel_job(j2.id) == "canceled"
-            # j1 仍在跑（1.2s 慢加载），j3 应已补位开跑
+            # j1 仍在跑（1.2s 慢响应），j3 应已补位开跑
             deadline = time.time() + 5
             while time.time() < deadline and j3.files[0].started is None:
                 time.sleep(0.02)
@@ -277,36 +221,13 @@ def test_cancel_queued_releases_slot() -> None:
     print("  test_cancel_queued_releases_slot OK")
 
 
-def test_model_gauge_tracks_instances() -> None:
-    """model_loaded：进程在跑为 True，全部结束回落 False（并发 2）。"""
+def test_stop_cancels_running(monkeypatch) -> None:
+    """stop() 应让在途转写协作中止（并发 2 双任务场景）。"""
+    install_fake_provider(monkeypatch, delay=1.2)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
         v1, v2 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=2), log=lambda s: None)
-        try:
-            j1 = engine.submit([v1])
-            j2 = engine.submit([v2])
-            deadline = time.time() + 30
-            seen_true = False
-            while time.time() < deadline and not (j1.done and j2.done):
-                if engine.model_loaded:
-                    seen_true = True
-                time.sleep(0.03)
-            assert seen_true, "推理进程在跑期间 model_loaded 应为 True"
-            assert engine.model_loaded is False, "全部结束后 gauge 应回落"
-        finally:
-            engine.stop()
-    print("  test_model_gauge_tracks_instances OK")
-
-
-def test_stop_kills_all_runners() -> None:
-    """stop() 应终止全部在途推理子进程（并发 2 双任务场景）。"""
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        fake = _write_fake(tmp, FAKE_SLOW)
-        v1, v2 = _mk_video(tmp, "a.mkv"), _mk_video(tmp, "b.mkv")
-        engine = Engine(_base_cfg(fake, concurrency=2), log=lambda s: None)
+        engine = Engine(_cfg(concurrency=2), log=lambda s: None)
         j1 = engine.submit([v1])
         j2 = engine.submit([v2])
         deadline = time.time() + 30
@@ -319,34 +240,25 @@ def test_stop_kills_all_runners() -> None:
         _wait_done([j1, j2], timeout=30)
         assert j1.files[0].status == TaskStatus.CANCELED, j1.files[0].to_dict()
         assert j2.files[0].status == TaskStatus.CANCELED, j2.files[0].to_dict()
-    print("  test_stop_kills_all_runners OK")
+    print("  test_stop_cancels_running OK")
 
 
-def test_concurrency_config_validation() -> None:
-    """/config 校验：合法值通过，越界/非法拒绝。"""
-    ok = validate_config_updates({"infer.concurrency": 2})
-    assert ok == [("infer", "concurrency", 2)], ok
-    for bad in (0, 5, "2", True):
-        try:
-            validate_config_updates({"infer.concurrency": bad})
-        except ConfigError:
-            pass
-        else:
-            raise AssertionError(f"{bad!r} 应被拒绝")
-    print("  test_concurrency_config_validation OK")
+def test_concurrency_range() -> None:
+    """并发度读取 transcribe.concurrency：1~4 夹取。"""
+    engine = Engine({"transcribe": {"concurrency": 2}}, log=lambda s: None)
+    try:
+        assert engine.concurrency == 2
+        engine.cfg["transcribe"]["concurrency"] = 99
+        assert engine.concurrency == 4
+        engine.cfg["transcribe"]["concurrency"] = 0
+        assert engine.concurrency == 1
+    finally:
+        engine.stop()
+    print("  test_concurrency_range OK")
 
 
 def main() -> None:
-    test_default_serial()
-    test_parallel_two()
-    test_hot_concurrency_change()
-    test_paused_job_skipped_in_pool()
-    test_pause_commit_race()
-    test_cancel_queued_releases_slot()
-    test_model_gauge_tracks_instances()
-    test_stop_kills_all_runners()
-    test_concurrency_config_validation()
-    print("test_concurrency: all OK")
+    print("请用 pytest 运行本文件")
 
 
 if __name__ == "__main__":

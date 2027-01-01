@@ -24,20 +24,13 @@ BASE_CFG = {
     "profile": "server",
     "profiles": {
         "server": {
-            "infer": {
-                "command": "", "cwd": None, "model": "models/x", "device": "cuda",
-                "preset": "gpu_batch", "log_level": "DEBUG", "batch": True,
-                "max_batch_size": 8, "extra_args": [],
-            },
             "subtitle": {
                 "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
                 "output_dir": None, "skip_if_exists": True, "overwrite": False,
                 "tag_formats": ["srt", "vtt"],
             },
-            "polish": {"enabled": False, "base_url": "", "api_key": "", "model": "", "batch_lines": 60},
-            "emby": {"enabled": False, "url": "", "api_key": ""},
+            "polish": {"batch_lines": 60, "timeout_s": 600},
             "watch": {"dirs": ["/media/jav"], "interval_s": 10, "process_existing": False},
-            "jasna": {"enabled": False, "command": "", "output": "{stem}_restored{ext}", "preset": "Default"},
             "scan": {
                 "video_exts": ["mp4", "mkv", "ts"],
                 "subtitle_patterns": [".zh.srt", ".srt"],

@@ -43,7 +43,7 @@ class _FE:
     """ProgressHTTP /health 所需的最小 engine 面。"""
 
     def __init__(self) -> None:
-        self.cfg = {"infer": {"device": "cpu"}}
+        self.cfg = {}
         self.jobs = []
         self.paused = False
         self.batch_paused_ids = []
