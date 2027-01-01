@@ -1699,6 +1699,8 @@ body.desktop {
   border-top: 1px solid var(--line);
   font-size: 10px; letter-spacing: 0.14em; color: var(--muted);
 }
+/* 更新块隐藏时，底部版本信息仍贴侧边栏左下角 */
+.nav-up[hidden] + .nav-foot { margin-top: auto; }
 .nav-foot .mono { letter-spacing: 0.08em; }
 .nav-tick { letter-spacing: 0.05em; }
 
