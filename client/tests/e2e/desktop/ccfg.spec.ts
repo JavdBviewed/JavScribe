@@ -36,6 +36,9 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
   await expect(page.locator("#ccfg-queue_cap")).toHaveAttribute("min", "1");
   await expect(page.locator("#ccfg-queue_cap")).toHaveAttribute("max", "16");
   await expect(page.locator("#cfg-transcribe-chunk_target_s")).toBeVisible();
+  await expect(page.locator("#cfg-transcribe-audio_format")).toHaveAttribute("value", "wav");
+  expect(await page.locator('.cfg-row[data-path="transcribe.audio_format"] .cfg-seg button')
+    .evaluateAll((els) => els.map((e) => e.textContent))).toEqual(["WAV", "FLAC", "MP3", "opus"]);
   await expect(page.locator("#cfg-transcribe-concurrency")).toBeVisible();
   await expect(page.locator("#cfg-transcribe-concurrency")).toHaveAttribute("min", "1");
   await expect(page.locator("#cfg-transcribe-timeout_s")).toBeVisible();
@@ -71,6 +74,28 @@ test("任务与性能：改并发保存 → client-config.json 落盘 → 重启
   } finally {
     await r.app.close().catch(() => {});
   }
+});
+
+test("任务与性能：上传音频格式分段控件标脏并可保存", async ({ page, request }) => {
+  await goView(page, "ccfg");
+  await tab(page, "perf").click();
+  const seg = page.locator('.cfg-row[data-path="transcribe.audio_format"] .cfg-seg');
+  await expect(seg.locator("button")).toHaveCount(4, { timeout: 10_000 });
+  await seg.locator("button", { hasText: "FLAC" }).click();
+  await expect(seg.locator("button", { hasText: "FLAC" })).toHaveClass(/on/);
+  await expect(page.locator('#sec-ccfg [data-cfg-pane="perf"] .cfg-row.dirty')).toHaveCount(1);
+  await expect(page.locator('#sec-ccfg [data-dirty="perf"]')).toHaveText("有 1 项未保存");
+  await page.click('[data-cfg-pane="perf"] button.cfg-pane-save');
+  await expect(page.locator("#toasts .toast.ok", { hasText: "设置已保存" })).toBeVisible({ timeout: 10_000 });
+  const api = { "X-Api-Key": "mock-key-123" };
+  const r = await request.get("http://127.0.0.1:8302/config", { headers: api });
+  const body = (await r.json()) as { items: Array<{ path: string; value: unknown }> };
+  const items = Object.fromEntries(body.items.map((i) => [i.path, i]));
+  expect(items["transcribe.audio_format"].value).toBe("flac");
+  // 还原 mock 配置，避免影响后续用例
+  await request.put("http://127.0.0.1:8302/config", {
+    headers: api, data: { values: { "transcribe.audio_format": "wav" } },
+  });
 });
 
 test("模型页：添加供应商 → 测试连接 → 分配转写/翻译用途", async ({ page }) => {

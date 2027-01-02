@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import shutil
 import wave
 from pathlib import Path
 
@@ -31,7 +32,7 @@ class _FakeTranscriber:
     def __init__(self) -> None:
         self.seen_offsets: list[float] = []
 
-    def __call__(self, binding, wav_bytes, *, filename="", language="", prompt="", timeout=0):
+    def __call__(self, binding, wav_bytes, *, filename="", content_type="", language="", prompt="", timeout=0):
         type(self).calls += 1
         assert wav_bytes[:4] == b"RIFF"
         assert binding.model == "asr-model"
@@ -94,3 +95,81 @@ def test_missing_transcription_role_message(tmp_path):
         asr_mod.transcribe_file(tmp_path / "a.mp4", {"providers": [], "roles": {}})
     assert "未在「设置 → 模型」里配置转写供应商" in str(ei.value)
     assert "fail" not in str(ei.value)
+
+
+_HAS_FFMPEG = bool(shutil.which("ffmpeg"))
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 ffmpeg 转码")
+@pytest.mark.parametrize("fmt,magic,ext,ctype", [
+    ("flac", b"fLaC", "flac", "audio/flac"),
+    ("mp3", b"ID3", "mp3", "audio/mpeg"),
+    ("opus", b"OggS", "opus", "audio/ogg"),
+])
+def test_transcribe_non_wav_uploads_encoded_chunk(tmp_path, monkeypatch, fmt, magic, ext, ctype):
+    wav = tmp_path / "decoded.wav"
+    _write_silence_wav(wav, 2)
+    monkeypatch.setattr(asr_mod, "decode_to_wav", lambda source, out, **kw: _copy_wav(wav, out))
+    seen: list[tuple[bytes, str, str]] = []
+
+    def fake(binding, audio_bytes, *, filename="", content_type="", language="", prompt="", timeout=0):
+        seen.append((audio_bytes, filename, content_type))
+        return [{"start": 0.0, "end": 1.0, "speaker": "", "text": "テスト"}]
+
+    monkeypatch.setattr(asr_mod.provider_lib, "transcribe_audio", fake)
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    cfg = _provider_cfg(tmp_path)
+    cfg["transcribe"]["audio_format"] = fmt
+    res = asr_mod.transcribe_file(src, cfg)
+    assert res["segments"]
+    assert seen, "未调用转写接口"
+    data, filename, content_type = seen[0]
+    assert content_type == ctype
+    assert filename.endswith("." + ext)
+    if fmt == "mp3":
+        assert data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
+    else:
+        assert data[:4] == magic
+    assert data[:4] != b"RIFF"
+
+
+@pytest.mark.skipif(not _HAS_FFMPEG, reason="需要 ffmpeg 转码")
+def test_audio_format_changes_cache_signature(tmp_path, monkeypatch):
+    wav = tmp_path / "decoded.wav"
+    _write_silence_wav(wav, 65)
+    monkeypatch.setattr(asr_mod, "decode_to_wav", lambda source, out, **kw: _copy_wav(wav, out))
+    calls: list[tuple[str, str]] = []
+
+    def fake(binding, audio_bytes, *, filename="", content_type="", language="", prompt="", timeout=0):
+        calls.append((filename, content_type))
+        return [{"start": 0.0, "end": 1.5, "speaker": "S01", "text": "テスト"}]
+
+    monkeypatch.setattr(asr_mod.provider_lib, "transcribe_audio", fake)
+    src = tmp_path / "a.mp4"
+    src.write_bytes(b"x")
+    cache = MossCache(tmp_path / "cache.db")
+    cfg = _provider_cfg(tmp_path)  # 默认 wav
+    asr_mod.transcribe_file(src, cfg, cache=cache)
+    calls_wav = len(calls)
+    assert calls_wav >= 2
+    assert all(fn.endswith(".wav") and ct == "audio/wav" for fn, ct in calls)
+    cfg["transcribe"]["audio_format"] = "flac"
+    asr_mod.transcribe_file(src, cfg, cache=cache)
+    # 换格式后签名不同，不能复用 wav 分块缓存
+    assert len(calls) > calls_wav
+    assert all(fn.endswith(".flac") and ct == "audio/flac" for fn, ct in calls[calls_wav:])
+    cache.close()
+
+
+def test_missing_ffmpeg_keeps_wav_and_explains(tmp_path, monkeypatch):
+    monkeypatch.setattr(asr_mod.shutil, "which", lambda _name: None)
+    assert asr_mod.encode_chunk_bytes(b"RIFFxxxx", "wav") == b"RIFFxxxx"
+    with pytest.raises(RuntimeError) as ei:
+        asr_mod.encode_chunk_bytes(b"RIFFxxxx", "flac")
+    msg = str(ei.value)
+    assert "ffmpeg" in msg
+    assert "transcribe.audio_format" in msg
+    # 未知格式回落 wav（保持旧行为）
+    assert asr_mod.resolve_audio_format("ogg") == "wav"
+    assert asr_mod.resolve_audio_format(None) == "wav"

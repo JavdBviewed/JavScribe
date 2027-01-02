@@ -119,6 +119,7 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("subtitle.show_speaker", "字幕显示说话人", "bool", None, False),
     # —— 转写供应商调用参数 ——
     ("transcribe.chunk_target_s", "日语长音频分块上限（秒）", "int", None, False),
+    ("transcribe.audio_format", "上传音频格式", "enum", ["wav", "flac", "mp3", "opus"], False),
     ("transcribe.language", "转写语言", "string", None, False),
     ("transcribe.concurrency", "日语转写并发", "int", None, False),
     ("transcribe.timeout_s", "日语转写请求超时（秒）", "int", None, False),
@@ -167,6 +168,7 @@ CONFIG_HINTS: dict[str, str] = {
     "subtitle.filter_vocalisations": "在翻译和排版前过滤连续日文喘息/语气词；默认关闭。只影响字幕内容，不改时间轴。",
     "subtitle.show_speaker": "开启后在每条字幕文本前加 [S01] 形式的说话人标记（取日语转写接口返回的 speaker，如 MOSS）；默认关闭。",
     "transcribe.chunk_target_s": "日语长音频按停顿时切块的目标上限（秒，30~600）。默认 180；块越小越省请求、越容易中断续跑，但块边界越多。",
+    "transcribe.audio_format": "上传给转写接口的分块音频格式。wav = 保持旧行为（默认）；flac = 无损压缩，约省一半体积；mp3 / opus = 有损压缩，体积更小。非 wav 需要本机安装 ffmpeg 转码，转写服务端会用 ffmpeg 解码，效果一致。",
     "transcribe.language": "日语转写接口的语言参数（ISO 639-1，默认 ja）。本应用主流程为日语→中文，通常保持 ja。",
     "transcribe.concurrency": "同时进行的日语转写任务数（1~4，默认 1）。单个 MOSS 容器串行处理，保持 1；只有后端确实并行（多 worker/多实例）时再调大。",
     "transcribe.timeout_s": "单次日语转写请求的最长等待秒数（5~3600，默认 300）。经中转或长分块时可调大。",

@@ -113,7 +113,16 @@ def test_list_models_and_transcribe() -> None:
         assert b'name="model"' in body and b"MOSS-Transcribe" in body
         assert b'name="response_format"' in body and b"verbose_json" in body
         assert b'name="file"; filename="chunk-001.wav"' in body
+        assert b"Content-Type: audio/wav" in body
         assert _ProviderHandler.calls[-1]["auth"] == "Bearer secret"
+
+        # 非 wav：文件名扩展名与 multipart Content-Type 按调用方传入
+        providers.transcribe_audio(
+            binding, b"fLaCfake", filename="chunk-002.flac", content_type="audio/flac", language="ja",
+        )
+        body_flac = _ProviderHandler.calls[-1]["body"]
+        assert b'name="file"; filename="chunk-002.flac"' in body_flac
+        assert b"Content-Type: audio/flac" in body_flac
 
         _ProviderHandler.mode = "nosegments"
         try:

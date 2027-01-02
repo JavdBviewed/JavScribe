@@ -33,7 +33,7 @@ BASE_CFG = {
                 "translation": {"provider": "p1", "model": "mt"},
                 "proofread": {"provider": "", "model": ""},
             },
-            "transcribe": {"chunk_target_s": 180, "language": "ja", "prompt": "", "concurrency": 1, "timeout_s": 300},
+            "transcribe": {"chunk_target_s": 180, "audio_format": "wav", "language": "ja", "prompt": "", "concurrency": 1, "timeout_s": 300},
             "subtitle": {
                 "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
                 "output_dir": None, "skip_if_exists": True, "overwrite": False,
@@ -152,7 +152,7 @@ def test_auth_and_view() -> None:
             code, body = _http("GET", base + "/config", key="wrong")
             assert code == 200 and body["ok"], (code, body)
             items = {i["path"]: i for i in body["items"]}
-            assert len(items) == len(CONFIG_ITEMS) == 34, len(items)
+            assert len(items) == len(CONFIG_ITEMS) == 35, len(items)
             assert items["subtitle.lang_tag"]["value"] == "ja"
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]
             assert items["subtitle.skip_embedded"]["value"] in ("off", "target", "any")
@@ -163,8 +163,11 @@ def test_auth_and_view() -> None:
             assert items["translate.target_lang"]["value"] == "简体中文"
             assert items["polish.timeout_s"]["type"] == "int"
             assert items["transcribe.prompt"]["type"] == "string"
+            assert items["transcribe.audio_format"]["type"] == "enum"
+            assert items["transcribe.audio_format"]["options"] == ["wav", "flac", "mp3", "opus"]
+            assert items["transcribe.audio_format"]["value"] == "wav"
             # 每项带帮助文案（客户端 ? 图标悬浮展示）
-            for path in ("subtitle.lang_tag", "transcribe.prompt", "polish.timeout_s",
+            for path in ("subtitle.lang_tag", "transcribe.prompt", "transcribe.audio_format", "polish.timeout_s",
                          "subtitle.formats", "translate.glossary", "storage.retention_days"):
                 assert isinstance(items[path].get("hint"), str) and items[path]["hint"], path
             # 旧的本地推理/旧功能项不再出现

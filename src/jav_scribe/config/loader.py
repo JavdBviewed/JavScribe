@@ -37,6 +37,9 @@ DEFAULTS: dict[str, Any] = {
     # 转写供应商调用参数（长音频按停顿分块后逐块上传）
     "transcribe": {
         "chunk_target_s": 180,
+        # 上传给转写接口的分块音频格式：wav（默认，兼容旧行为）/ flac / mp3 / opus。
+        # 非 wav 会在分块后用 ffmpeg 转码再上传，减少长音频的请求体积。
+        "audio_format": "wav",
         "language": "ja",
         "prompt": "",
         # 同时进行的转写任务数（每个任务内部逐块调用供应商）

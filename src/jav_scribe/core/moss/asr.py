@@ -82,8 +82,62 @@ def _wav_chunk_bytes(wav_path: Path, start_frame: int, end_frame: int) -> bytes:
     return buf.getvalue()
 
 
+# 上传音频格式 → (文件名扩展名, multipart Content-Type)
+_AUDIO_FORMATS: dict[str, tuple[str, str]] = {
+    "wav": ("wav", "audio/wav"),
+    "flac": ("flac", "audio/flac"),
+    "mp3": ("mp3", "audio/mpeg"),
+    "opus": ("opus", "audio/ogg"),
+}
+
+
+def resolve_audio_format(value: Any) -> str:
+    """配置值 → 受支持的上传格式；未知/空值回落到 wav（保持旧行为）。"""
+    fmt = str(value or "wav").strip().lower()
+    return fmt if fmt in _AUDIO_FORMATS else "wav"
+
+
+def encode_chunk_bytes(wav_bytes: bytes, audio_format: str) -> bytes:
+    """把 16k 单声道 WAV 分块字节转成目标上传格式（wav 原样返回，其它走 ffmpeg）。"""
+    fmt = resolve_audio_format(audio_format)
+    if fmt == "wav":
+        return wav_bytes
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError(
+            f"未找到 ffmpeg：上传音频格式 {fmt} 需要 ffmpeg 转码；"
+            "请安装 ffmpeg 并加入 PATH，或把 transcribe.audio_format 改回 wav"
+        )
+    if fmt == "flac":
+        codec = ["-c:a", "flac", "-compression_level", "5", "-f", "flac"]
+    elif fmt == "mp3":
+        codec = ["-c:a", "libmp3lame", "-b:a", "64k", "-f", "mp3"]
+    else:  # opus（Ogg 封装）
+        codec = ["-c:a", "libopus", "-b:a", "48k", "-vbr", "on", "-application", "audio", "-f", "ogg"]
+    cmd = [
+        ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "wav", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000",
+        *codec, "pipe:1",
+    ]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as ex:
+        raise RuntimeError(f"无法启动 ffmpeg 转码上传音频（{fmt}）：{ex}") from ex
+    try:
+        out, err = proc.communicate(wav_bytes)
+    except Exception:
+        proc.kill()
+        raise
+    if proc.returncode != 0:
+        detail = (err or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg 转码上传音频失败（{fmt}，退出码 {proc.returncode}）：{detail[:400]}")
+    if not out:
+        raise RuntimeError(f"ffmpeg 转码上传音频为空（{fmt}）")
+    return out
+
+
 def _provider_asr_signature(binding: "provider_lib.RoleBinding", *, language: str, prompt: str,
-                            chunk_target_s: float) -> str:
+                            chunk_target_s: float, audio_format: str) -> str:
     payload = {
         "v": "provider-asr-1",
         "provider": binding.provider_id,
@@ -92,6 +146,8 @@ def _provider_asr_signature(binding: "provider_lib.RoleBinding", *, language: st
         "language": language,
         "prompt": prompt,
         "chunk_target_s": float(chunk_target_s),
+        # 上传格式参与签名：换格式后不复用旧格式的分块缓存
+        "audio_format": audio_format,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
 
@@ -116,6 +172,8 @@ def transcribe_file(
     tc = cfg.get("transcribe") or {}
     chunk_target = float(tc.get("chunk_target_s") or 180)
     chunk_target = max(30.0, min(600.0, chunk_target))
+    audio_format = resolve_audio_format(tc.get("audio_format"))
+    fmt_ext, fmt_content_type = _AUDIO_FORMATS[audio_format]
     language = str(tc.get("language") or "ja").strip() or "ja"
     prompt = str(tc.get("prompt") or "").strip()
     try:
@@ -123,7 +181,9 @@ def transcribe_file(
     except (TypeError, ValueError):
         timeout = 300.0
     timeout = max(5.0, min(3600.0, timeout))
-    signature = _provider_asr_signature(binding, language=language, prompt=prompt, chunk_target_s=chunk_target)
+    signature = _provider_asr_signature(
+        binding, language=language, prompt=prompt, chunk_target_s=chunk_target, audio_format=audio_format,
+    )
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="javscribe-asr-"))
     wav_path = tmp_dir / "audio16k.wav"
@@ -147,7 +207,7 @@ def transcribe_file(
         )
         if not specs:
             return {"segments": [], "duration_s": duration_s}
-        logf(f"[asr] 时长 {duration_s:.1f}s，分 {len(specs)} 块发给 {binding.provider_name or binding.provider_id} / {binding.model}")
+        logf(f"[asr] 时长 {duration_s:.1f}s，分 {len(specs)} 块发给 {binding.provider_name or binding.provider_id} / {binding.model}（上传格式 {audio_format}）")
 
         all_segments: list[dict[str, Any]] = []
         total = len(specs)
@@ -160,10 +220,12 @@ def transcribe_file(
                 local_segments = cached
                 logf(f"[asr] 分块 {pos}/{total} 命中缓存（{spec.start_s:.0f}s~{spec.end_s:.0f}s）")
             else:
-                chunk = _wav_chunk_bytes(wav_path, int(spec.start_frame or 0), int(spec.end_frame or 0))
+                chunk_wav = _wav_chunk_bytes(wav_path, int(spec.start_frame or 0), int(spec.end_frame or 0))
+                chunk = chunk_wav if audio_format == "wav" else encode_chunk_bytes(chunk_wav, audio_format)
                 local_segments = provider_lib.transcribe_audio(
                     binding, chunk,
-                    filename=f"chunk-{pos:03d}.wav", language=language, prompt=prompt, timeout=timeout,
+                    filename=f"chunk-{pos:03d}.{fmt_ext}", content_type=fmt_content_type,
+                    language=language, prompt=prompt, timeout=timeout,
                 )
                 if cache is not None:
                     cache.asr_put(signature, spec.pcm_sha256, local_segments)
