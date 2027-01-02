@@ -51,6 +51,7 @@ const waitBatchDone = (row: import("@playwright/test").Locator): Promise<void> =
 /** 扫描规则 UI 把「忽略小于」置 0（72KB 夹具才进勾选域） */
 const setMinSize0 = async (page: Page) => {
   await goView(page, "ccfg");
+  await page.locator('#sec-ccfg .cc-subtabs .cfg-tab[data-cctab="files"]').click();
   await expect(page.locator("#cc-scan-minsize")).toHaveValue("200", { timeout: 10_000 });
   await page.locator("#cc-scan-minsize").fill("0");
   await page.locator("#cc-scan-save").click();

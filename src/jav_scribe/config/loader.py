@@ -41,6 +41,8 @@ DEFAULTS: dict[str, Any] = {
         "prompt": "",
         # 同时进行的转写任务数（每个任务内部逐块调用供应商）
         "concurrency": 1,
+        # 单次转写请求的最长等待秒数（长分块/中转场景可调大）
+        "timeout_s": 300,
     },
     "subtitle": {
         "formats": ["srt"],
@@ -64,6 +66,8 @@ DEFAULTS: dict[str, Any] = {
         "conflict": "auto",
         # 排版前过滤连续纯喘息/语气词（只影响字幕内容，不改时间轴）
         "filter_vocalisations": False,
+        # 字幕文本前加 [S01] 形式的说话人标记（需要转写接口返回 speaker）
+        "show_speaker": False,
     },
     # 翻译阶段（通过 roles.translation 指向的供应商调用）
     "translate": {

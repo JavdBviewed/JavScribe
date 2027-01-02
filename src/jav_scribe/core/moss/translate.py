@@ -595,7 +595,7 @@ def translate_cues(
     for b_idx, ids in enumerate(batches, 1):
         if cancel_check is not None and cancel_check():
             raise TranslateError("翻译已取消")
-        emit(f"翻译中 {done}/{len(cues)}（第 {b_idx}/{len(batches)} 批）")
+        emit(f"翻译中文 {done}/{len(cues)}（第 {b_idx}/{len(batches)} 批）")
         got: dict[int, str] = {}
         last_error = ""
         for attempt in range(2):
@@ -631,7 +631,7 @@ def translate_cues(
             if settings.cache_enabled and cache is not None and tr and tr != src:
                 cache.trans_put(_cache_key(settings, src), tr)
             done += 1
-        emit(f"已翻译 {done}/{len(cues)}")
+        emit(f"已翻译中文 {done}/{len(cues)}")
     return results
 
 

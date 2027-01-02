@@ -18,6 +18,10 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
   await expect(page.locator("#model-roles-edit")).toBeVisible();
 
   await tab(page, "subtitle").click();
+  await expect(page.locator("#cfg-subtitle-output_mode")).toBeVisible();
+  await expect(page.locator("#cfg-subtitle-show_speaker")).toBeVisible();
+  await expect(page.locator("#cfg-subtitle-lang_tag")).toBeHidden();
+  await page.locator('#sec-ccfg details.cfg-advanced summary').first().click();
   await expect(page.locator("#cfg-subtitle-lang_tag")).toBeVisible();
   await expect(page.locator("#cfg-translate-target_lang")).toBeVisible();
 
@@ -32,6 +36,9 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
   await expect(page.locator("#ccfg-queue_cap")).toHaveAttribute("min", "1");
   await expect(page.locator("#ccfg-queue_cap")).toHaveAttribute("max", "16");
   await expect(page.locator("#cfg-transcribe-chunk_target_s")).toBeVisible();
+  await expect(page.locator("#cfg-transcribe-concurrency")).toBeVisible();
+  await expect(page.locator("#cfg-transcribe-concurrency")).toHaveAttribute("min", "1");
+  await expect(page.locator("#cfg-transcribe-timeout_s")).toBeVisible();
 
   await tab(page, "storage").click();
   await expect(page.locator("#cfg-storage-retention_days")).toBeVisible();
@@ -86,8 +93,13 @@ test("模型页：添加供应商 → 测试连接 → 分配转写/翻译用途
   await page.click("#model-roles-edit");
   await page.selectOption("#role-provider-transcription", { index: 1 });
   await page.fill("#role-model-transcription", "MOSS-Transcribe");
+  await page.click("#role-test-transcription");
+  await expect(page.locator("#role-test-result")).toContainText("识别成功", { timeout: 10_000 });
+  await expect(page.locator("#role-test-result")).toContainText("こんにちは");
   await page.selectOption("#role-provider-translation", { index: 1 });
   await page.fill("#role-model-translation", "Qwen4-35B-A3B-Uncensored");
+  await page.click("#role-test-translation");
+  await expect(page.locator("#role-test-translation-result")).toContainText("翻译成功", { timeout: 10_000 });
   await page.click("#roles-save");
   await expect(page.locator(".model-role").nth(0)).toContainText("MOSS-Transcribe", { timeout: 10_000 });
   await expect(page.locator(".model-role").nth(1)).toContainText("Qwen4-35B-A3B-Uncensored");
@@ -96,8 +108,8 @@ test("模型页：添加供应商 → 测试连接 → 分配转写/翻译用途
 test("设置页：未保存改动保护（切视图确认，取消留在原地）", async ({ page }) => {
   await goView(page, "ccfg");
   await tab(page, "subtitle").click();
-  await expect(page.locator("#cfg-subtitle-lang_tag")).toBeVisible({ timeout: 10_000 });
-  await page.locator("#cfg-subtitle-lang_tag").fill("en");
+  await expect(page.locator("#cfg-translate-target_lang")).toBeVisible({ timeout: 10_000 });
+  await page.locator("#cfg-translate-target_lang").fill("繁體中文");
   await expect(page.locator('#sec-ccfg [data-cfg-pane="subtitle"] .cfg-row.dirty')).toHaveCount(1);
   // Electron 的 window.confirm 不走 Playwright dialog，这里直接替换页面函数捕获文案
   await page.evaluate(() => {
@@ -141,4 +153,21 @@ test("更新与日志：更新卡保存 + 打开日志后返回设置", async ({
   await expect(page.locator("#sec-logs")).toHaveClass(/view-on/);
   await page.click("#logs-back");
   await expect(page.locator("#sec-ccfg")).toHaveClass(/view-on/);
+});
+
+test("生成字幕：日语转写 → 中文翻译摘要 + 缺模型态", async ({ page, request }) => {
+  await goView(page, "dispatch");
+  await expect(page.locator("#dispatch-models")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("#dispatch-model-summary")).toContainText("日语转写");
+  await expect(page.locator("#dispatch-model-summary")).toContainText("中文翻译");
+  await expect(page.locator("#dispatch-missing")).toBeHidden();
+
+  await request.put("http://127.0.0.1:8302/roles", { data: { roles: {
+    transcription: { provider: "", model: "" },
+    translation: { provider: "", model: "" },
+    proofread: { provider: "", model: "" },
+  } } });
+  await expect(page.locator("#dispatch-missing")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("#dispatch-missing-text")).toContainText("日语转写模型");
+  await expect(page.locator("#dispatch-missing-text")).toContainText("中文翻译模型");
 });

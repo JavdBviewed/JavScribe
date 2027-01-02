@@ -45,6 +45,15 @@ def test_srt_modes_and_bilingual_records():
     assert "こんにちは" in bi and "你好" in bi
     ja, _ = build_srt_and_bilingual_records(cues, None, mode="ja_only", target_lang="简体中文")
     assert "こんにちは" in ja and "你好" not in ja
+    assert "[S01]" not in zh and "[S01]" not in ja
+    spk, _ = build_srt_and_bilingual_records(
+        cues, ["你好"], mode="bilingual", target_lang="简体中文", show_speaker=True,
+    )
+    assert "[S01] こんにちは" in spk and "你 好" not in spk and "你好" in spk
+    spk_ja, _ = build_srt_and_bilingual_records(
+        cues, None, mode="ja_only", target_lang="简体中文", show_speaker=True,
+    )
+    assert "[S01] こんにちは" in spk_ja
 
 
 def test_srt_input_parse_and_invalid(tmp_path):

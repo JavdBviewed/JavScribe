@@ -239,13 +239,16 @@ test("retryJob IPC：201 新任务 / 409 无可重试 / 404 不存在（文案�
   expect(r3.error).toBe("任务不存在（已过期）");
 });
 
-test("config IPC：getConfig 31 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
+test("config IPC：getConfig 34 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
   const g = await icall(page, "getConfig", "mock");
   expect(g.ok).toBe(true);
   const items = g.data as Array<{ path: string; value: unknown; secret?: boolean }>;
-  expect(items).toHaveLength(31);
+  expect(items).toHaveLength(34);
   const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
   expect(byPath["transcribe.chunk_target_s"].value).toBe(180);
+  expect(byPath["transcribe.concurrency"].value).toBe(1);
+  expect(byPath["transcribe.timeout_s"].value).toBe(300);
+  expect(byPath["subtitle.show_speaker"].value).toBe(false);
   expect(byPath["storage.retention_days"].value).toBe(7);
   expect(byPath["translate.cache_enabled"].value).toBe(true);
 

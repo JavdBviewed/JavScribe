@@ -9,7 +9,7 @@
 
 import { TransportError, type PauseAllResult, type Transport, type UploadDispatch, type UploadProgress } from "../core/transport";
 import type {
-  BatchOpResult, BatchRecord, ClientConfig, ConfigItem, Engine, Health, JobRow, JobSummary, MetricsResponse, ProviderTestResult, ProvidersPayload, ReadinessPayload, RolesConfig, ScanResult, ScanTaskSnapshot, UpdateInfo, UploadStatus,
+  BatchOpResult, BatchRecord, ClientConfig, ConfigItem, Engine, Health, JobRow, JobSummary, MetricsResponse, ProviderTestResult, ProviderTranscriptionTestResult, ProviderTranslationTestResult, ProvidersPayload, ReadinessPayload, RolesConfig, ScanResult, ScanTaskSnapshot, UpdateInfo, UploadStatus,
 } from "../core/types";
 import type { JavDesktop, UploadDispatchResult } from "../core/desktop-bridge";
 
@@ -135,6 +135,8 @@ export const desktopTransport: Transport = {
   saveProvider: (name, provider) => call<ProvidersPayload>("saveProvider", name, JSON.stringify(provider)),
   deleteProvider: (name, id) => call<ProvidersPayload>("deleteProvider", name, id),
   testProvider: (name, probe) => call<ProviderTestResult>("testProvider", name, JSON.stringify(probe)),
+  testTranscription: (name, probe) => call<ProviderTranscriptionTestResult>("testTranscription", name, JSON.stringify(probe)),
+  testTranslation: (name, probe) => call<ProviderTranslationTestResult>("testTranslation", name, JSON.stringify(probe)),
   putRoles: (name, roles) => call<{ roles: RolesConfig }>("putRoles", name, JSON.stringify(roles)),
   getClientConfig: () => call<ClientConfig>("getClientConfig"),
   putClientConfig: (cfg) => call("putClientConfig", JSON.stringify(cfg)),

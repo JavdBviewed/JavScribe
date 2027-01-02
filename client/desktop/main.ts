@@ -1602,6 +1602,59 @@ function registerIpc(): void {
           if (r.status === 400) return { ok: false, error: String((r.data as { error?: string })?.error || "测试参数不正确") };
           throw serveError(r.status, r.data);
         }
+        case "testTranscription": {
+          const entry = engineByName(String(a0));
+          let probe: Record<string, unknown>;
+          try {
+            probe = JSON.parse(String(a1 || "{}"));
+          } catch {
+            return { ok: false, error: "测试参数格式错误" };
+          }
+          const audioPath = process.env.JAVSCRIBE_TEST_AUDIO
+            || path.join(__dirname, "demo", "ja-hello.wav");
+          let audio: Buffer;
+          try {
+            audio = fs.readFileSync(audioPath);
+          } catch {
+            return { ok: false, error: "未找到随包测试音频（demo/ja-hello.wav）" };
+          }
+          const r = await httpJson<any>(entry.url + "/providers/test-transcription", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: String(probe.id || ""),
+              model: String(probe.model || ""),
+              audio_b64: audio.toString("base64"),
+              filename: "ja-hello.wav",
+            }),
+            timeoutMs: 130000,
+          });
+          if (r.status === 200 && r.data && typeof r.data === "object") return { ok: true, data: r.data };
+          if (r.status === 400 || r.status === 404) {
+            return { ok: false, error: String((r.data as { error?: string })?.error || "测试参数不正确") };
+          }
+          throw serveError(r.status, r.data);
+        }
+        case "testTranslation": {
+          const entry = engineByName(String(a0));
+          let probe: Record<string, unknown>;
+          try {
+            probe = JSON.parse(String(a1 || "{}"));
+          } catch {
+            return { ok: false, error: "测试参数格式错误" };
+          }
+          const r = await httpJson<any>(entry.url + "/providers/test-translation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: String(probe.id || ""), model: String(probe.model || "") }),
+            timeoutMs: 130000,
+          });
+          if (r.status === 200 && r.data && typeof r.data === "object") return { ok: true, data: r.data };
+          if (r.status === 400 || r.status === 404) {
+            return { ok: false, error: String((r.data as { error?: string })?.error || "测试参数不正确") };
+          }
+          throw serveError(r.status, r.data);
+        }
         case "putRoles": {
           const entry = engineByName(String(a0));
           let roles: unknown;

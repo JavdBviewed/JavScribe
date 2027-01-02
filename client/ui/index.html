@@ -76,8 +76,8 @@
 
     <div id="drop" role="button" tabindex="0" aria-label="选择影片文件">
       <div class="drop-icon">&#9654;</div>
-      <div class="drop-main">拖入影片或日文字幕，或点击选择文件</div>
-      <div class="muted small">mp4 / mkv / ts / mov … 也支持已有日文字幕 .srt（跳过识别，只翻译）</div>
+      <div class="drop-main">拖入日语影片或日文字幕，或点击选择文件</div>
+      <div class="muted small">视频：转写日语并翻译为中文；.srt：跳过转写，只翻译为中文</div>
       <button type="button" id="pick-folder" class="btn drop-pick" title="选择本机上的整个文件夹（本地过滤视频与字幕，原片不出本机）">选择文件夹</button>
       <input type="file" id="file" hidden accept=".mp4,.mkv,.ts,.m2ts,.avi,.mov,.mp3,.m4a,.flac,.wav,.ogg,.opus,.webm,.srt">
       <input type="file" id="folder" hidden webkitdirectory>
@@ -105,8 +105,17 @@
       <div id="folder-pager" class="pager" hidden></div>
     </div>
 
+    <div id="dispatch-models" class="dispatch-models" hidden>
+      <span class="dm-label">当前模型</span>
+      <span id="dispatch-model-summary" class="dm-summary"></span>
+      <button type="button" id="dispatch-model-change" class="link-btn dm-change">更换</button>
+    </div>
+    <div id="dispatch-missing" class="dispatch-missing" hidden>
+      <span id="dispatch-missing-text"></span>
+      <button type="button" id="dispatch-missing-go" class="link-btn">去配置</button>
+    </div>
     <div id="dispatch-bar">
-      <button id="dispatch-go" class="btn btn-primary" disabled>&#9654; 开始生成</button>
+      <button id="dispatch-go" class="btn btn-primary" disabled>&#9654; 开始生成中文字幕</button>
       <label class="field" style="flex-direction:row;align-items:center;gap:7px;padding-bottom:11px">
         <span class="field-label">本机提并发<span class="help" tabindex="0" data-tip="本主任务本机提音轨并发，空=客户端设置音轨并发（1-8）">?</span></span>
         <input id="batch-extract-workers" type="number" min="1" max="8" step="1" class="mono" placeholder="跟随设置" style="width:4.5em;height:21px;padding:0 6px">

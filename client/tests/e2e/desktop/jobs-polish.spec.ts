@@ -69,7 +69,7 @@ test("F3：batch 父行位置列恒「—」，完整时间进 title", async ({ 
 
 test("F4：批量按钮按选中行状态启用/禁用", async ({ page, request }) => {
   const expectBulk = (page: import("@playwright/test").Page, m: Record<string, boolean>) => {
-    for (const act of ["pause", "resume", "retry", "cancel", "assign"]) {
+    for (const act of ["pause", "resume", "retry", "cancel"]) {
       const btn = page.locator(`#job-bulk-bar .bulk-act[data-act="${act}"]`);
       if (m[act]) expect(btn, `${act} 应禁用`).toBeDisabled();
       else expect(btn, `${act} 应可用`).toBeEnabled();
@@ -83,30 +83,30 @@ test("F4：批量按钮按选中行状态启用/禁用", async ({ page, request 
   // 全 done：5 按钮全禁用（点了必「暂无可操作任务」的旧行为根治）
   await seedAndReload(page, { n: 2, status: "done" }, request, "p-done");
   await selectAll(page);
-  expectBulk(page, { pause: true, resume: true, retry: true, cancel: true, assign: true });
+  expectBulk(page, { pause: true, resume: true, retry: true, cancel: true });
 
   // pending 行：暂停/取消可用（排队可挂起/可终止）
   await seedAndReload(page, { n: 1, status: "pending" }, request, "p-pending");
   await selectAll(page);
-  expectBulk(page, { pause: false, resume: true, retry: true, cancel: false, assign: true });
+  expectBulk(page, { pause: false, resume: true, retry: true, cancel: false });
 
   // error 行：仅重试可用
   await seedAndReload(page, { n: 1, status: "error" }, request, "p-error");
   await selectAll(page);
-  expectBulk(page, { pause: true, resume: true, retry: false, cancel: true, assign: true });
+  expectBulk(page, { pause: true, resume: true, retry: false, cancel: true });
 
   // 挂起行（pending + job.paused）：仅继续可用
   await seedAndReload(page, { n: 1, status: "pending", paused: 1 }, request, "p-paused");
   await selectAll(page);
-  expectBulk(page, { pause: true, resume: false, retry: true, cancel: true, assign: true });
+  expectBulk(page, { pause: true, resume: false, retry: true, cancel: true });
 });
 
-test("F5：done 行操作列 3 按钮单行（缩标签后不折行）", async ({ page, request }) => {
+test("F5：done 行操作列 2 按钮单行（缩标签后不折行）", async ({ page, request }) => {
   await seedAndReload(page, { n: 1, status: "done" }, request, "p-done");
   const acts = page.locator(".job-row .job-actions > *");
-  await expect(acts).toHaveCount(3); // 下载 / 预览 / 重跑
+  await expect(acts).toHaveCount(2); // 下载 / 预览
   const tops: number[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const b = (await acts.nth(i).boundingBox())!;
     tops.push(b.y);
   }

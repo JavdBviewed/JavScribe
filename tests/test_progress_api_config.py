@@ -33,13 +33,14 @@ BASE_CFG = {
                 "translation": {"provider": "p1", "model": "mt"},
                 "proofread": {"provider": "", "model": ""},
             },
-            "transcribe": {"chunk_target_s": 180, "language": "ja", "prompt": "", "concurrency": 1},
+            "transcribe": {"chunk_target_s": 180, "language": "ja", "prompt": "", "concurrency": 1, "timeout_s": 300},
             "subtitle": {
                 "formats": ["srt"], "lang_tag": "zh", "naming": "rename",
                 "output_dir": None, "skip_if_exists": True, "overwrite": False,
                 "tag_formats": ["srt", "vtt"],
                 "skip_embedded": "target", "embedded_langs": ["zh"], "marker": True,
                 "output_mode": "zh", "conflict": "auto", "filter_vocalisations": False,
+                "show_speaker": False,
             },
             "translate": {
                 "target_lang": "简体中文", "style": "", "glossary": "", "term_male": "",
@@ -151,7 +152,7 @@ def test_auth_and_view() -> None:
             code, body = _http("GET", base + "/config", key="wrong")
             assert code == 200 and body["ok"], (code, body)
             items = {i["path"]: i for i in body["items"]}
-            assert len(items) == len(CONFIG_ITEMS) == 31, len(items)
+            assert len(items) == len(CONFIG_ITEMS) == 34, len(items)
             assert items["subtitle.lang_tag"]["value"] == "ja"
             assert items["subtitle.skip_embedded"]["options"] == ["off", "target", "any"]
             assert items["subtitle.skip_embedded"]["value"] in ("off", "target", "any")
@@ -256,6 +257,11 @@ def test_put_invalid_rejected() -> None:
                 {"transcribe.chunk_target_s": 0},      # 下限
                 {"transcribe.chunk_target_s": 601},    # 上限
                 {"transcribe.chunk_target_s": True},   # bool 冒充 int
+                {"transcribe.concurrency": 0},         # 下限
+                {"transcribe.concurrency": 5},         # 上限
+                {"transcribe.timeout_s": 4},           # 下限
+                {"transcribe.timeout_s": 3601},        # 上限
+                {"subtitle.show_speaker": "yes"},      # bool 类型
                 {"polish.batch_lines": 10000},         # 上限
                 {"polish.timeout_s": 4},               # 下限
                 {"storage.retention_days": 0},          # 下限

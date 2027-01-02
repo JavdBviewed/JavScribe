@@ -121,23 +121,28 @@ def run_moss_task(
     progress = on_progress or (lambda _f, _d: None)
     mode = configured_mode(cfg)
     target_lang = configured_target_lang(cfg)
+    sub_cfg = cfg.get("subtitle") or {}
     _check_cancel(cancel_check)
 
     if source.suffix.lower() == ".srt":
         phase("translating")
-        progress(0.35, "读取已有日文字幕")
+        progress(0.35, "读取日文字幕（跳过转写）")
         cues = _load_cues(source)
         duration_s = max((float(c.get("end", 0.0)) for c in cues), default=0.0)
         logf(f"[moss] 导入已有字幕 {source.name}（{len(cues)} 条），跳过识别")
     else:
         phase("transcribing")
-        result = transcribe_file(
-            source, cfg, cache=cache, log=logf, cancel_check=cancel_check,
-            on_progress=lambda frac, detail: progress(frac * 0.65, detail),
-        )
+        try:
+            result = transcribe_file(
+                source, cfg, cache=cache, log=logf, cancel_check=cancel_check,
+                on_progress=lambda frac, detail: progress(frac * 0.65, detail),
+            )
+        except RuntimeError as exc:
+            if "取消" in str(exc):
+                raise
+            raise RuntimeError(f"日语转写失败：{exc}") from exc
         duration_s = float(result.get("duration_s") or 0.0)
         segments = result.get("segments") or []
-        sub_cfg = cfg.get("subtitle") or {}
         filter_v = sub_cfg.get("filter_vocalisations", False)
         cues = plan_source_cues(
             segments,
@@ -153,17 +158,23 @@ def run_moss_task(
     if mode in ("zh", "bilingual"):
         phase("translating")
         settings = TranslateSettings.from_cfg(cfg)
-        translations = translate_cues(
-            cues, settings, cache=cache, log=logf, cancel_check=cancel_check,
-            on_progress=lambda frac, detail: progress(0.65 + frac * 0.30, detail),
-        )
+        try:
+            translations = translate_cues(
+                cues, settings, cache=cache, log=logf, cancel_check=cancel_check,
+                on_progress=lambda frac, detail: progress(0.65 + frac * 0.30, detail),
+            )
+        except RuntimeError as exc:
+            if "取消" in str(exc):
+                raise
+            raise RuntimeError(f"中文翻译失败：{exc}") from exc
         if len(translations) != len(cues):
             raise RuntimeError("译文条数与原文不一致，已中止写文件")
 
     phase("rendering")
     _check_cancel(cancel_check)
+    show_speaker = bool(sub_cfg.get("show_speaker", False))
     srt_text, records = build_srt_and_bilingual_records(
-        cues, translations, mode=mode, target_lang=target_lang,
+        cues, translations, mode=mode, target_lang=target_lang, show_speaker=show_speaker,
     )
     if not srt_text.strip():
         raise RuntimeError("没有可输出的字幕内容")
@@ -171,10 +182,14 @@ def run_moss_task(
     srt_by_mode: dict[str, str] = {}
     if translations is not None:
         for m in ("zh", "bilingual"):
-            text_m, _ = build_srt_and_bilingual_records(cues, translations, mode=m, target_lang=target_lang)
+            text_m, _ = build_srt_and_bilingual_records(
+                cues, translations, mode=m, target_lang=target_lang, show_speaker=show_speaker,
+            )
             if text_m:
                 srt_by_mode[m] = text_m
-    ja_text, _ = build_srt_and_bilingual_records(cues, None, mode="ja_only", target_lang=target_lang)
+    ja_text, _ = build_srt_and_bilingual_records(
+        cues, None, mode="ja_only", target_lang=target_lang, show_speaker=show_speaker,
+    )
     if ja_text:
         srt_by_mode["ja_only"] = ja_text
 

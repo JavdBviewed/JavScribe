@@ -95,8 +95,8 @@ def _check_provider_roles(cfg: dict[str, Any]) -> list[dict]:
     items: list[dict] = []
     mode = str((cfg.get("subtitle") or {}).get("output_mode") or "zh").strip().lower()
     for role, label, required in (
-        (provider_lib.ROLE_TRANSCRIPTION, "转写模型", True),
-        (provider_lib.ROLE_TRANSLATION, "翻译模型", True),
+        (provider_lib.ROLE_TRANSCRIPTION, "日语转写模型", True),
+        (provider_lib.ROLE_TRANSLATION, "中文翻译模型", True),
     ):
         binding = provider_lib.resolve_role(cfg, role)
         # ja_only 只需要识别，不需要翻译
@@ -110,9 +110,9 @@ def _check_provider_roles(cfg: dict[str, Any]) -> list[dict]:
                                required=need))
     proof = provider_lib.resolve_role(cfg, provider_lib.ROLE_PROOFREAD)
     if proof is None:
-        items.append(_item("proofread", "校对模型（可选）", "off", "未启用"))
+        items.append(_item("proofread", "中文校对模型（可选）", "off", "未启用"))
     else:
-        items.append(_item("proofread", "校对模型（可选）", "ok",
+        items.append(_item("proofread", "中文校对模型（可选）", "ok",
                            f"{proof.model} @ {proof.provider_name or proof.provider_id}（不探测连接）"))
     return items
 

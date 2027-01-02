@@ -10,7 +10,7 @@ import { test, expect, _electron as electron } from "@playwright/test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MOCK, MOCK_KEY, DIST, FIXTURES, type ElectronApp } from "./helpers";
+import { MOCK, MOCK_KEY, DIST, FIXTURES, waitForReady, type ElectronApp } from "./helpers";
 
 /** 扫描目录：seed-001/seed-002（无 srt，待对账命中）+ AKDL-002（同目录已有 srt，回归不受影响） */
 function makeScanDir(tag: string): string {
@@ -47,7 +47,7 @@ async function launch(userData: string): Promise<{ app: ElectronApp; page: impor
     },
   });
   const page = await app.firstWindow();
-  await page.getByText(/服务 1\/1 在线/).first().waitFor({ timeout: 25_000 });
+  await waitForReady(page);
   return { app, page };
 }
 

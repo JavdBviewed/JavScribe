@@ -273,6 +273,22 @@ export interface ProviderTestResult {
   error?: string;
 }
 
+export interface ProviderTranscriptionTestResult {
+  ok: boolean;
+  text?: string;
+  segments?: { start: number; end: number; text: string; speaker?: string }[];
+  latency_ms?: number;
+  error?: string;
+}
+
+export interface ProviderTranslationTestResult {
+  ok: boolean;
+  source?: string;
+  text?: string;
+  latency_ms?: number;
+  error?: string;
+}
+
 export interface ConfigItem {
   path: string;
   label: string;

@@ -796,13 +796,13 @@ class Engine:
         def phase(name: str) -> None:
             if name == "transcribing":
                 task.phase = TaskPhase.SUBTITLING
-                task.phase_detail = "识别中"
+                task.phase_detail = "转写日语"
             elif name == "translating":
                 task.phase = TaskPhase.TRANSLATING
-                task.phase_detail = "翻译中"
+                task.phase_detail = "翻译中文"
             elif name == "rendering":
                 task.phase = TaskPhase.FINALIZING
-                task.phase_detail = "生成字幕中"
+                task.phase_detail = "排版字幕"
 
         def progress(frac: float, detail: str) -> None:
             task.progress = max(task.progress, min(0.99, float(frac)))

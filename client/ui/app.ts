@@ -71,6 +71,7 @@ interface AppState {
   _batches: BatchRecord[];          // 最近一次主任务（batch）记录（t.listBatches；过期主任务对账兜底行）
   _batchCollapsed: Set<string>;     // 收起的主任务 batch_id（默认展开；内存态，刷新重置）
   _entryCount: number;              // 筛选后顶层条目数（分页口径：batch 组按 1 条计）
+  providers: ProvidersPayload | null; // 最近一次 /providers 结果（生成页模型摘要/缺模型态）
   latestServe: ServeRelease | null;   // 最新服务端 Release（服务端无界面，新版本提示落在卡片角标）
   extractMode: "auto" | "local" | "server";
   ccfg: ClientConfig | null;    // S4：客户端并发设置（热重载：refresh 读回 + 本端保存即时应用）
@@ -132,6 +133,7 @@ const state: AppState = {
   _batches: [],
   _batchCollapsed: new Set(),
   _entryCount: 0,
+  providers: null,
   latestServe: null,
   extractMode: "local",
   autoSave: localStorage.getItem("javweb_autosave") === "1",
@@ -542,6 +544,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   const folderX = $("folder-x") as HTMLButtonElement;
   const chipX = $("chip-x") as HTMLButtonElement;
   const dispatchGo = $("dispatch-go") as HTMLButtonElement;
+  const dispatchModels = $("dispatch-models") as HTMLElement | null;
+  const dispatchModelSummary = $("dispatch-model-summary") as HTMLElement | null;
+  const dispatchModelChange = $("dispatch-model-change") as HTMLButtonElement | null;
+  const dispatchMissing = $("dispatch-missing") as HTMLElement | null;
+  const dispatchMissingText = $("dispatch-missing-text") as HTMLElement | null;
+  const dispatchMissingGo = $("dispatch-missing-go") as HTMLButtonElement | null;
   const autosave = $("autosave") as HTMLInputElement;
   const scanPath = $("scan-path") as HTMLInputElement;
   if (platform.kind === "desktop") scanPath.placeholder = "本机绝对路径（如 D:\\Videos 或 /media/jav）";
@@ -1176,6 +1184,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       $("health").style.color = allOnline ? "" : "var(--err)";
       $("foot-ver").textContent = "v" + health.version;
       renderEngines(engines);
+      const provEngine = localEngineName();
+      if (t.getProviders && provEngine) {
+        try { state.providers = await t.getProviders(provEngine); } catch { /* 保留上一次结果 */ }
+      } else {
+        state.providers = null;
+      }
       state._jobs = jobs;
       state._summary = summary;
       bindPreRegistrations(jobs); // 预登记绑定：serve 真行可见 → 临时键 rekey 为正式键
@@ -1727,6 +1741,19 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     return curOk && cur !== "auto" ? opts.join("") : opts.join("");
   }
 
+  function jobStageLabel(j: JobRow): string {
+    if (j.status !== "running" || j.paused) return "";
+    const d = String(j.phase_detail || "").trim();
+    if (!d) return "";
+    if (d.startsWith("转写日语")) return "转写日语";
+    if (d.startsWith("翻译中文") || d.startsWith("已翻译中文")) return "翻译中文";
+    if (d.startsWith("排版字幕")) return "排版字幕";
+    if (d.startsWith("读取日文字幕")) return "翻译中文";
+    if (d.startsWith("准备中")) return "准备中";
+    if (d.startsWith("解码音轨") || d.startsWith("音轨解码")) return "转写日语";
+    return "";
+  }
+
   function jobRowData(j: JobRow, now: number) {
     const key = jobKey(j);
     const sel = state.selected.has(key);
@@ -1743,6 +1770,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     // 服务单任务挂起：行 status 仍是 pending，展示态归一为「已暂停」
     const st = j.paused ? "paused" : j.status;
     const paused = st === "paused";
+    const stageLabel = jobStageLabel(j);
+    const statusLabel = stageLabel || STATUS_ZH[st] || st;
     // 位置列：运行中/已暂停显示当前处理阶段（服务端日志事件驱动）；
     // 终态（done/skipped/canceled）不显陈旧时间轴位置（F2：「position / duration」在 60px 列折 2 行）；
     // error 保留失败位置（排障价值）；文本位置（「已跳过（主任务取消）」等，无 duration_s）原样保留
@@ -1868,11 +1897,11 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       ? `<button type="button" class="dl-btn ghost-cancel" data-gkey="${esc(key)}" title="丢弃该登记：放弃此文件的字幕生成">&#10006; 取消</button>`
       : "";
     // core：变化时整行重写（状态/文件/操作按钮，低频）；pct/eta/pos/elapsed 单独打补丁（高频）
-    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt].join("\u0001");
+    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt, statusLabel].join("\u0001");
     const html = `
       <label class="job-chk-box"><input type="checkbox" class="job-chk" data-key="${esc(key)}"${sel ? " checked" : ""}${pendNoJob || isGhost ? " disabled" : ""} aria-label="勾选任务（批量操作）"></label>
       <div class="job-name"><div class="fn">${esc(primary)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
-      <div><span class="pill p-${esc(st)}"><i></i>${STATUS_ZH[st] || esc(st)}</span>${srcTag}${wb}${ss}${offTag}</div>
+      <div><span class="pill p-${esc(st)}"><i></i>${esc(statusLabel)}</span>${srcTag}${wb}${ss}${offTag}</div>
       <div class="prog"><div class="bar${isRun ? " live" : ""}"><div style="width:${pct}%"></div></div><span class="pct mono">${pct}%</span><span class="eta"></span></div>
       <div class="job-cell mono cell-pos" title="${esc(pos)}">${esc(pos)}</div>
       <div class="job-cell mono cell-elapsed">${esc(elapsed)}</div>
@@ -2696,8 +2725,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       if (r.phase === "extracting") return "extracting";
       return "queued"; // queued / dispatching 均属「排队/派发」
     }
-    // serve 行
-    if (r.status === "running") return "transcribing";
+    // serve 行：转写与翻译分桶，任务页筛选可区分「转写日语 / 翻译中文」
+    if (r.status === "running") {
+      const d = String(r.phase_detail || "");
+      if (d.startsWith("翻译中文") || d.startsWith("已翻译中文") || d.startsWith("排版字幕")) return "translating";
+      return "transcribing";
+    }
     return "queued"; // pending
   }
 
@@ -2710,22 +2743,23 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       if (state.source === "serve" && r.local !== false) return false;
       if (state.filter === "all") return true;
       const b = rowBucket(r);
-      if (state.filter === "active") return b === "queued" || b === "extracting" || b === "transcribing";
+      if (state.filter === "active") return b === "queued" || b === "extracting" || b === "transcribing" || b === "translating";
       return b === state.filter;
     });
   }
 
   // ---------- 合并筛选条（统计 + 筛选一体：按钮内带计数，避免两套重复控件） ----------
   const FILTERS: Array<[string, string]> = [
-    ["all", "全部"], ["active", "进行中"], ["queued", "排队中"], ["extracting", "提取中"],
-    ["transcribing", "转译中"], ["done", "完成"], ["skipped", "跳过"], ["failed", "失败"], ["paused", "已暂停"],
+    ["all", "全部"], ["active", "进行中"], ["queued", "排队中"], ["extracting", "提取音轨"],
+    ["transcribing", "转写日语"], ["translating", "翻译中文"], ["done", "完成"], ["skipped", "跳过"],
+    ["failed", "失败"], ["paused", "已暂停"],
     ["interrupted", "中断"], // 0.2.57：仅账本行（服务端无此态，不做 summary 叠加）
   ];
 
   function renderFilterBar(rows: JobRow[]) {
     const box = $("job-filter");
     const counts: Record<string, number> = {
-      all: 0, active: 0, queued: 0, extracting: 0, transcribing: 0,
+      all: 0, active: 0, queued: 0, extracting: 0, transcribing: 0, translating: 0,
       done: 0, skipped: 0, failed: 0, paused: 0, interrupted: 0,
     };
     for (const r of rows) counts[rowBucket(r)] += 1;
@@ -3747,11 +3781,66 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     return state.file ? 1 : 0;
   }
 
+  const MISSING_ROLE_LABEL: Record<string, string> = {
+    transcription: "日语转写模型",
+    translation: "中文翻译模型",
+  };
+
+  function dispatchMissingRoles(): string[] {
+    const p = state.providers;
+    if (!p || !p.roles) return [];
+    const out: string[] = [];
+    for (const role of ["transcription", "translation"] as const) {
+      const r = p.roles[role];
+      if (!r || !r.provider || !r.model) out.push(MISSING_ROLE_LABEL[role]);
+    }
+    return out;
+  }
+
+  function updateDispatchModels(): void {
+    const p = state.providers;
+    if (!dispatchModels || !dispatchMissing || !dispatchModels.parentElement) return;
+    if (!p || !p.roles) {
+      dispatchModels.hidden = true;
+      dispatchMissing.hidden = true;
+      return;
+    }
+    const tr = p.roles.transcription;
+    const tl = p.roles.translation;
+    const trOk = !!(tr && tr.provider && tr.model);
+    const tlOk = !!(tl && tl.provider && tl.model);
+    if (trOk && tlOk) {
+      dispatchModels.hidden = false;
+      if (dispatchModelSummary) {
+        dispatchModelSummary.textContent = `日语转写 ${tr.model} → 中文翻译 ${tl.model}`;
+      }
+      dispatchMissing.hidden = true;
+      return;
+    }
+    dispatchModels.hidden = true;
+    dispatchMissing.hidden = false;
+    const missing: string[] = [];
+    if (!trOk) missing.push("日语转写模型");
+    if (!tlOk) missing.push("中文翻译模型");
+    if (dispatchMissingText) {
+      dispatchMissingText.textContent = `还缺${missing.join("、")}。生成中文字幕前，请先在「模型」里配置。`;
+    }
+  }
+
+  function openModelSettings(): void {
+    try { localStorage.setItem("javweb_cc_tab", "model"); } catch { /* 忽略 */ }
+    webShowView("ccfg");
+  }
+
   function updateGo() {
+    updateDispatchModels();
     const n = pendingCount();
-    const ok = n > 0 && !!localEngineName(); // 0.2.53 需求①：批次在跑不再门控入口（可并发建新主任务）
+    const missing = dispatchMissingRoles();
+    const ok = n > 0 && !!localEngineName() && missing.length === 0;
     dispatchGo.disabled = !ok;
-    dispatchGo.innerHTML = n > 1 ? "&#9654; 开始生成（" + n + " 项）" : "&#9654; 开始生成";
+    dispatchGo.innerHTML = n > 1
+      ? "&#9654; 开始生成中文字幕（" + n + " 项）"
+      : "&#9654; 开始生成中文字幕";
     updateScanGo();
   }
 
@@ -4120,7 +4209,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (state.folderFiles) clearFolder();
     $("file-chip").hidden = false;
     $("chip-name").textContent = f.name;
-    $("chip-size").textContent = fmtSize(f.size);
+    const isSrt = /\.srt$/i.test(f.name);
+    $("chip-size").textContent = fmtSize(f.size) + (isSrt ? " · 跳过转写，只翻译中文" : "");
     drop.classList.add("has-file");
     resetPipeline();
     updateGo();
@@ -4416,7 +4506,11 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   };
   folderX.onclick = () => { if (!state.busy) clearFolder(); };
 
+  if (dispatchModelChange) dispatchModelChange.onclick = openModelSettings;
+  if (dispatchMissingGo) dispatchMissingGo.onclick = openModelSettings;
+
   dispatchGo.onclick = () => {
+    if (dispatchMissingRoles().length) { openModelSettings(); return; }
     const engine = localEngineName();
     if (!engine) return; // 0.2.53 需求①：批次在跑可提交（单文件重复提交由 fileDispatching 挡）
     if (state.folderFiles) { startBatch(engine); return; }
@@ -5815,12 +5909,15 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   // ---------- 服务设置 modal ----------
   // ---------- 服务设置 modal（服务端参数：分组卡片 + 帮助悬浮 + 改动追踪） ----------
   const GROUP_ZH: Record<string, string> = {
-    subtitle: "字幕", infer: "推理引擎", vad: "VAD 过滤", polish: "AI 润色",
+    subtitle: "字幕", translate: "翻译", transcribe: "长音频与转写",
+    infer: "推理引擎", vad: "VAD 过滤", polish: "AI 润色",
     emby: "Emby 刷新", jasna: "音频修复", scan: "扫描规则", storage: "缓存清理",
   };
   // 组职责一句话（组标题右侧）
   const GROUP_DESC: Record<string, string> = {
-    subtitle: "命名、格式与跳过判定",
+    subtitle: "输出中文/双语、已有中文字幕与日文语气词",
+    translate: "翻译为简体中文、风格与日→中术语表",
+    transcribe: "日语分块、并发与请求超时",
     infer: "语音识别使用的模型与设备",
     vad: "语音检测：滤掉背景乐/噪声再进识别",
     polish: "生成后再用大模型复核一遍（可选）",
@@ -5836,9 +5933,20 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       keep: "keep · 保留引擎原始输出名",
     },
     "subtitle.skip_embedded": {
-      off: "永不跳过",
-      target: "命中目标语言才跳过（推荐）",
+      off: "从不跳过",
+      target: "命中中文字幕轨才跳过（推荐）",
       any: "有任意内嵌字幕轨就跳过",
+    },
+    "subtitle.output_mode": {
+      zh: "仅中文",
+      bilingual: "中日双语",
+      ja_only: "仅日文",
+    },
+    "subtitle.conflict": {
+      auto: "沿用跳过 / 覆盖设置",
+      skip: "跳过",
+      overwrite: "覆盖",
+      rename: "另存新文件",
     },
     "infer.device": {
       auto: "auto · 引擎自选",
@@ -5861,8 +5969,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     "subtitle.output_dir": "服务端上字幕落盘目录的绝对路径。留空 = 与源视频同目录（推荐；远端任务的字幕随后会经下载/写回交付，本地路径填了客户端也取不到）。",
     "subtitle.skip_if_exists": "目标字幕文件已存在时，该视频直接跳过、不再重复生成。",
     "subtitle.overwrite": "目标字幕已存在时，用新生成的覆盖。与「已存在时跳过」同时开启时，覆盖优先。",
-    "subtitle.skip_embedded": "off = 永不跳过；target = 仅当内嵌轨命中下方目标语言时跳过（推荐）；any = 有任意内嵌字幕轨就跳过。",
-    "subtitle.embedded_langs": "「内嵌字幕时跳过」生效时用的目标语言，如 zh、ja，逗号分隔；内嵌轨语言命中即视为已有字幕。",
+    "subtitle.skip_embedded": "off = 从不跳过；target = 仅当内嵌字幕轨命中下方目标语言（默认中文）时跳过（推荐）；any = 有任意内嵌字幕轨就跳过。",
+    "subtitle.embedded_langs": "「内嵌中文字幕轨时跳过」生效时的目标语言，如 zh、ja，逗号分隔；内嵌轨语言命中即视为已有字幕。",
     "subtitle.marker": "在生成的 srt 末尾追加 JavScribe 指纹（注释 + 0 时长 cue），用于识别本工具产出的文件；幂等，已有指纹不重复写。",
     "infer.device": "cuda = 用服务端 GPU 推理（需已装驱动）；cpu = 纯 CPU（慢很多）；auto = 引擎自行选择。",
     "infer.model": "识别模型目录/名。通常保持不变；改成别的名字前需确认服务端已有该模型。",
@@ -7365,12 +7473,20 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const subItems = pickPaths([
       "subtitle.output_mode", "subtitle.lang_tag", "subtitle.skip_if_exists",
       "subtitle.overwrite", "subtitle.conflict", "subtitle.skip_embedded",
-      "subtitle.embedded_langs", "subtitle.filter_vocalisations", "subtitle.marker",
+      "subtitle.embedded_langs", "subtitle.filter_vocalisations", "subtitle.show_speaker", "subtitle.marker",
       "translate.target_lang", "translate.style", "translate.glossary",
       "translate.term_male", "translate.term_female",
     ]);
-    const perfItems = pickPaths(["transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt"]);
+    const perfItems = pickPaths([
+      "transcribe.concurrency", "transcribe.timeout_s",
+      "transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt",
+    ]);
     const storageItems = pickPaths(["storage.retention_days", "translate.cache_enabled"]);
+    const SUB_ADVANCED = new Set([
+      "subtitle.lang_tag", "subtitle.skip_if_exists", "subtitle.overwrite",
+      "subtitle.embedded_langs", "subtitle.marker",
+    ]);
+    const PERF_ADVANCED = new Set(["transcribe.language"]);
 
     const cfgSections = (list: ConfigItem[]): string => {
       if (!list.length) return '<div class="muted small">当前本地核心没有这些设置项。</div>';
@@ -7390,25 +7506,38 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       }
       return h;
     };
-    const cfgPane = (key: string, list: ConfigItem[]): string => `
+    const cfgPane = (
+      key: string, list: ConfigItem[], advanced?: Set<string>, advancedNote?: string,
+    ): string => {
+      const mainList = advanced ? list.filter((it) => !advanced.has(it.path)) : list;
+      const advList = advanced ? list.filter((it) => advanced.has(it.path)) : [];
+      const advHtml = advList.length
+        ? `<details class="cfg-advanced">
+            <summary>高级设置<span class="muted small">${esc(advancedNote || "")}</span></summary>
+            <div class="cfg-advanced-body">${advList.map(configFieldHtml).join("")}</div>
+          </details>`
+        : "";
+      return `
       <div data-cfg-pane="${key}">
-        ${cfgSections(list)}
+        ${cfgSections(mainList)}
+        ${advHtml}
         <div class="cfg-foot">
           <span class="cfg-foot-note">保存后对新提交的任务生效</span>
           <span class="cfg-dirty muted small" data-dirty="${key}">无改动</span>
           <span class="cfg-foot-actions"><button type="button" class="btn btn-primary cfg-pane-save" data-save="${key}" hidden>保存设置</button></span>
         </div>
       </div>`;
+    };
 
     // ---------- 模型：当前用途 + 供应商列表 ----------
-    const roleLabel: Record<string, string> = { transcription: "转写", translation: "翻译", proofread: "校对" };
+    const roleLabel: Record<string, string> = { transcription: "日语转写", translation: "中文翻译", proofread: "中文校对" };
     const providerById = new Map((prov?.providers || []).map((p) => [p.id, p]));
     const roleCell = (role: "transcription" | "translation" | "proofread"): string => {
       const r = prov?.roles?.[role];
       const name = r?.provider ? (providerById.get(r.provider)?.name || r.provider) : "";
       const value = r?.provider && r?.model
         ? `${esc(r.model)}<span class="muted small"> · ${esc(name)}</span>`
-        : '<span class="muted">未启用</span>';
+        : `<span class="muted">${role === "proofread" ? "未启用" : "未配置"}</span>`;
       return `<div class="model-role"><div class="model-role-k">${roleLabel[role]}</div><div class="model-role-v">${value}</div></div>`;
     };
     const rolesOf = (pid: string): string[] => {
@@ -7443,15 +7572,15 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     } else if (prov) {
       modelHtml = `
       <section class="cfg-sec cc-card" data-sec="model-roles">
-        <h4 class="cfg-sec-title">当前方案<span class="cfg-sec-desc">转写、翻译和校对各自使用的模型</span>
+        <h4 class="cfg-sec-title">当前方案<span class="cfg-sec-desc">先日语转写，再中文翻译，可选中文校对</span>
           <button type="button" class="btn" id="model-roles-edit">编辑用途</button></h4>
         <div class="cfg-sec-body"><div class="model-roles">${roleCell("transcription")}${roleCell("translation")}${roleCell("proofread")}</div></div>
       </section>
       <section class="cfg-sec cc-card" data-sec="model-providers">
-        <h4 class="cfg-sec-title">模型供应商<span class="cfg-sec-desc">任何 OpenAI 兼容接口都可以接进来</span>
+        <h4 class="cfg-sec-title">模型供应商<span class="cfg-sec-desc">MOSS 做日语转写，千问等做中文翻译</span>
           <button type="button" class="btn btn-primary" id="model-provider-add">＋ 添加供应商</button></h4>
         <div class="cfg-sec-body">
-          ${modelCards || '<div class="muted small">还没有模型供应商，点击右上角添加。</div>'}
+          ${modelCards || '<div class="muted small">还没有模型供应商。MOSS 做日语转写，千问等做中文翻译。</div>'}
         </div>
       </section>
       <p class="muted small">接口地址、Key 和模型名只保存在本机；模型由你配置的兼容服务实际运行。</p>`;
@@ -7536,7 +7665,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       <div class="set-note err"><div class="set-note-title">无法读取本机设置</div>${esc(ccErr || "接口不可用")}</div>
     </section>`;
     }
-    perfHtml += cfgPane("perf", perfItems);
+    perfHtml += cfgPane("perf", perfItems, PERF_ADVANCED, "转写语言（默认 ja）");
 
     // ---------- 更新与日志 ----------
     let updateHtml = "";
@@ -7583,7 +7712,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     let html = `<div class="cc-subtabs" role="tablist">${tabs.map(([k, label]) =>
       `<button type="button" class="cfg-tab${k === "model" ? " on" : ""}" role="tab" data-cctab="${k}" aria-selected="${k === "model" ? "true" : "false"}">${esc(label)}</button>`).join("")}</div>`;
     html += `<div class="cc-pane" data-pane="model">${modelHtml}</div>`;
-    html += `<div class="cc-pane" data-pane="subtitle" hidden>${cfgPane("subtitle", subItems)}</div>`;
+    html += `<div class="cc-pane" data-pane="subtitle" hidden>${cfgPane("subtitle", subItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹")}</div>`;
     html += `<div class="cc-pane" data-pane="files" hidden>${filesHtml}</div>`;
     html += `<div class="cc-pane" data-pane="perf" hidden>${perfHtml}</div>`;
     html += `<div class="cc-pane" data-pane="storage" hidden>${cfgPane("storage", storageItems)}</div>`;
@@ -7761,13 +7890,21 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       };
       $("modal-body").innerHTML = `
         <div class="role-form">
-          ${roleRow("transcription", "转写", false)}
-          ${roleRow("translation", "翻译", false)}
-          ${roleRow("proofread", "校对", true)}
+          ${roleRow("transcription", "日语转写", false)}
+          <div class="role-test" id="role-test-row">
+            <button type="button" class="btn" id="role-test-transcription">测试日语转写</button>
+            <span class="muted small" id="role-test-result">用随包 3 秒日语样例验证转写接口</span>
+          </div>
+          ${roleRow("translation", "中文翻译", false)}
+          <div class="role-test" id="role-test-translation-row">
+            <button type="button" class="btn" id="role-test-translation">测试中文翻译</button>
+            <span class="muted small" id="role-test-translation-result">用固定日文例句验证中文翻译接口</span>
+          </div>
+          ${roleRow("proofread", "中文校对", true)}
         </div>
-        <p class="muted small">为每个用途选择供应商并填写模型名；校对留空表示不做第二遍。</p>
+        <p class="muted small">为每个用途选择供应商与模型；模型可从供应商的 /v1/models 列表选择或直接输入。中文校对留空表示不做第二遍。</p>
         <div class="cfg-foot">
-          <span class="cfg-foot-note">模型列表来自供应商的 /v1/models</span>
+          <span class="cfg-foot-note">模型列表来自 /v1/models；测试日语转写调用 /audio/transcriptions，测试中文翻译调用 /chat/completions</span>
           <span class="cfg-foot-actions">
             <button type="button" class="btn" id="roles-cancel">取消</button>
             <button type="button" class="btn btn-primary" id="roles-save">保存</button>
@@ -7788,15 +7925,85 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         }
         dl.innerHTML = (models || []).map((m) => `<option value="${esc(m)}"></option>`).join("");
       };
+      const testBtn = document.getElementById("role-test-transcription") as HTMLButtonElement | null;
+      const testOut = document.getElementById("role-test-result");
+      const testResult = (msg: string): void => {
+        if (testOut) testOut.textContent = msg;
+      };
+      const testTlBtn = document.getElementById("role-test-translation") as HTMLButtonElement | null;
+      const testTlOut = document.getElementById("role-test-translation-result");
+      const testTlResult = (msg: string): void => {
+        if (testTlOut) testTlOut.textContent = msg;
+      };
+      const resetTest = (role: string): void => {
+        if (role === "transcription") testResult("用随包 3 秒日语样例验证转写接口");
+        if (role === "translation") testTlResult("用固定日文例句验证中文翻译接口");
+      };
       for (const role of ["transcription", "translation", "proofread"]) {
         const ps = document.getElementById(`role-provider-${role}`) as HTMLSelectElement | null;
         if (ps) ps.onchange = () => {
           const m = document.getElementById(`role-model-${role}`) as HTMLInputElement | null;
           if (m) m.value = "";
+          resetTest(role);
           void loadModels(role);
         };
         void loadModels(role);
       }
+      const mInp = document.getElementById("role-model-transcription") as HTMLInputElement | null;
+      if (mInp) mInp.oninput = () => testResult("用随包 3 秒日语样例验证转写接口");
+      const mTlInp = document.getElementById("role-model-translation") as HTMLInputElement | null;
+      if (mTlInp) mTlInp.oninput = () => testTlResult("用固定日文例句验证中文翻译接口");
+      if (testBtn) testBtn.onclick = async () => {
+        const ps = document.getElementById("role-provider-transcription") as HTMLSelectElement | null;
+        const model = (document.getElementById("role-model-transcription") as HTMLInputElement | null)?.value.trim() || "";
+        const pid = ps?.value || "";
+        if (!pid) { testResult("请先选择日语转写供应商"); return; }
+        if (!model) { testResult("请先选择或填写日语转写模型"); return; }
+        if (!engineName || !t.testTranscription) { testResult("当前本地核心版本不支持测试日语转写"); return; }
+        testBtn.disabled = true;
+        testBtn.textContent = "测试中…";
+        testResult("正在上传日语样例并等待转写结果…");
+        try {
+          const r = await t.testTranscription(engineName, { id: pid, model });
+          if (r.ok) {
+            const ms = typeof r.latency_ms === "number" ? `，${r.latency_ms} ms` : "";
+            const segs = Array.isArray(r.segments) ? `，${r.segments.length} 段` : "";
+            testResult(`识别成功${ms}${segs}：${r.text || "（空文本）"}`);
+          } else {
+            testResult(`测试失败：${r.error || "未知错误"}`);
+          }
+        } catch (e) {
+          testResult(`测试失败：${(e as Error).message}`);
+        } finally {
+          testBtn.disabled = false;
+          testBtn.textContent = "测试日语转写";
+        }
+      };
+      if (testTlBtn) testTlBtn.onclick = async () => {
+        const ps = document.getElementById("role-provider-translation") as HTMLSelectElement | null;
+        const model = (document.getElementById("role-model-translation") as HTMLInputElement | null)?.value.trim() || "";
+        const pid = ps?.value || "";
+        if (!pid) { testTlResult("请先选择中文翻译供应商"); return; }
+        if (!model) { testTlResult("请先选择或填写中文翻译模型"); return; }
+        if (!engineName || !t.testTranslation) { testTlResult("当前本地核心版本不支持测试中文翻译"); return; }
+        testTlBtn.disabled = true;
+        testTlBtn.textContent = "测试中…";
+        testTlResult("正在请求固定日文例句的中文翻译…");
+        try {
+          const r = await t.testTranslation(engineName, { id: pid, model });
+          if (r.ok) {
+            const ms = typeof r.latency_ms === "number" ? `，${r.latency_ms} ms` : "";
+            testTlResult(`翻译成功${ms}：${r.text || "（空译文）"}`);
+          } else {
+            testTlResult(`测试失败：${r.error || "未知错误"}`);
+          }
+        } catch (e) {
+          testTlResult(`测试失败：${(e as Error).message}`);
+        } finally {
+          testTlBtn.disabled = false;
+          testTlBtn.textContent = "测试中文翻译";
+        }
+      };
       ($("roles-cancel") as HTMLButtonElement).onclick = () => hideModal();
       ($("roles-save") as HTMLButtonElement).onclick = async () => {
         if (!engineName || !t.putRoles) { toast("本地核心不可用", "err"); return; }
@@ -7814,6 +8021,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
           await t.putRoles(engineName, roles);
           hideModal();
           toast("用途已保存", "ok");
+          await refresh();
           void renderCcView();
         } catch (e) { toast((e as Error).message, "err"); }
       };

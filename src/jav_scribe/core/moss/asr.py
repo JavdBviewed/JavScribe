@@ -118,7 +118,11 @@ def transcribe_file(
     chunk_target = max(30.0, min(600.0, chunk_target))
     language = str(tc.get("language") or "ja").strip() or "ja"
     prompt = str(tc.get("prompt") or "").strip()
-    timeout = float((cfg.get("translate") or {}).get("timeout_s") or 300)
+    try:
+        timeout = float((cfg.get("transcribe") or {}).get("timeout_s") or 300)
+    except (TypeError, ValueError):
+        timeout = 300.0
+    timeout = max(5.0, min(3600.0, timeout))
     signature = _provider_asr_signature(binding, language=language, prompt=prompt, chunk_target_s=chunk_target)
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="javscribe-asr-"))
@@ -150,7 +154,7 @@ def transcribe_file(
         for pos, spec in enumerate(specs, 1):
             _check_cancel(cancel_check)
             if on_progress:
-                on_progress(spec.start_s / max(1.0, duration_s), f"转写中 {spec.start_s:.0f}s / {duration_s:.0f}s")
+                on_progress(spec.start_s / max(1.0, duration_s), f"转写日语 {spec.start_s:.0f}s / {duration_s:.0f}s")
             cached = cache.asr_get(signature, spec.pcm_sha256) if cache is not None else None
             if cached is not None:
                 local_segments = cached
@@ -173,7 +177,7 @@ def transcribe_file(
                 })
         all_segments.sort(key=lambda s: (s["start"], s["end"]))
         if on_progress:
-            on_progress(1.0, "转写完成")
+            on_progress(1.0, "日语转写完成")
         return {"segments": all_segments, "duration_s": duration_s}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

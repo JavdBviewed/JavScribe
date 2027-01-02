@@ -27,22 +27,25 @@ const CONFIG_ITEMS = [
   ["subtitle.output_dir", "输出目录（本机路径）", "string", null, false, ""],
   ["subtitle.skip_if_exists", "字幕已存在时跳过", "bool", null, false, true],
   ["subtitle.overwrite", "覆盖已存在字幕", "bool", null, false, false],
-  ["subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], false, "target"],
+  ["subtitle.skip_embedded", "内嵌中文字幕轨时跳过", "enum", ["off", "target", "any"], false, "target"],
   ["subtitle.embedded_langs", "内嵌字幕目标语言", "list", null, false, ["zh"]],
   ["subtitle.marker", "字幕写入 JavScribe 指纹", "bool", null, false, true],
-  ["subtitle.output_mode", "字幕输出模式", "enum", ["zh", "ja_only", "bilingual"], false, "zh"],
-  ["subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], false, "auto"],
-  ["subtitle.filter_vocalisations", "过滤纯喘息 / 语气词", "bool", null, false, false],
-  ["transcribe.chunk_target_s", "长音频分块上限（秒）", "int", null, false, 180],
+  ["subtitle.output_mode", "字幕输出", "enum", ["zh", "ja_only", "bilingual"], false, "zh"],
+  ["subtitle.conflict", "已有中文字幕时", "enum", ["auto", "skip", "overwrite", "rename"], false, "auto"],
+  ["subtitle.filter_vocalisations", "过滤日文喘息 / 语气词", "bool", null, false, false],
+  ["subtitle.show_speaker", "字幕显示说话人", "bool", null, false, false],
+  ["transcribe.chunk_target_s", "日语长音频分块上限（秒）", "int", null, false, 180],
   ["transcribe.language", "转写语言", "string", null, false, "ja"],
-  ["transcribe.prompt", "转写提示词", "string", null, false, ""],
-  ["translate.target_lang", "目标语言", "string", null, false, "简体中文"],
-  ["translate.style", "翻译风格提示", "string", null, false, ""],
-  ["translate.glossary", "自定义术语表", "string", null, false, ""],
+  ["transcribe.concurrency", "日语转写并发", "int", null, false, 1],
+  ["transcribe.timeout_s", "日语转写请求超时（秒）", "int", null, false, 300],
+  ["transcribe.prompt", "日语热词 / 人名提示", "string", null, false, ""],
+  ["translate.target_lang", "翻译为", "string", null, false, "简体中文"],
+  ["translate.style", "中文翻译风格", "string", null, false, ""],
+  ["translate.glossary", "日→中术语表", "string", null, false, ""],
   ["translate.term_male", "中文默认男部位译词", "string", null, false, ""],
   ["translate.term_female", "中文默认女部位译词", "string", null, false, ""],
   ["translate.timeout_s", "翻译请求超时（秒）", "int", null, false, 300],
-  ["translate.cache_enabled", "复用已翻译结果", "bool", null, false, true],
+  ["translate.cache_enabled", "复用中文翻译缓存", "bool", null, false, true],
   ["translate.openai.json_schema", "使用严格 JSON Schema", "bool", null, false, true],
   ["translate.openai.batch_size", "每批字幕条数", "int", null, false, 40],
   ["polish.batch_lines", "校对批行数", "int", null, false, 60],
@@ -97,11 +100,12 @@ const state = {
   // jobs_list = GET /jobs（无 detail）、jobs_list_detail = GET /jobs?detail=1、jobs_detail = GET /jobs/<id>
   reqCount: { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 },
   legacyDetail: false,  // 模拟老 serve：GET /jobs?detail=1 → 404（回退路径 e2e 用）
-  // 模型供应商（单体版设置页）：默认空列表，e2e 通过接口添加
-  providers: [],
+  // 模型供应商（单体版设置页）：默认带一个模拟供应商并配好日语转写/中文翻译，
+  // 生成页默认就绪；缺模型态测试通过 PUT /roles 清空用途来触发。
+  providers: [{ id: "p_mock", name: "Mock 供应商", base_url: "http://127.0.0.1:8302/v1", api_key: "mock-key-123" }],
   roles: {
-    transcription: { provider: "", model: "" },
-    translation: { provider: "", model: "" },
+    transcription: { provider: "p_mock", model: "MOSS-Transcribe" },
+    translation: { provider: "p_mock", model: "Qwen4-35B-A3B-Uncensored" },
     proofread: { provider: "", model: "" },
   },
 };
@@ -269,7 +273,7 @@ function tickOnce() {
       t.progress = Math.min(1, t.progress + (j.step ?? state.step));
       t.position_s = Math.round(t.duration_s * t.progress);
       t.position = fmtTs(t.position_s);
-      t.phase_detail = "转写中";
+      t.phase_detail = "转写日语";
       t.eta_s = Math.round((1 - t.progress) * 100 * 10) / 10;
       if (t.progress >= 1) taskDone(t, `/mock/out/${t.name.replace(/\.[^.]+$/, "")}.zh.srt`);
     }
@@ -339,7 +343,7 @@ const server = http.createServer((req, res) => {
         });
       }
       if (sub === "resume") { state.paused = false; return send(200, { ok: true }); }
-      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = []; state.roles = { transcription: { provider: '', model: '' }, translation: { provider: '', model: '' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
+      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = [{ id: 'p_mock', name: 'Mock 供应商', base_url: 'http://127.0.0.1:8302/v1', api_key: 'mock-key-123' }]; state.roles = { transcription: { provider: 'p_mock', model: 'MOSS-Transcribe' }, translation: { provider: 'p_mock', model: 'Qwen4-35B-A3B-Uncensored' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
       if (sub === "restart-jobs") { state.jobs.clear(); return send(200, { ok: true }); }
       if (sub === "lose-next-admission") { state.loseNextAdmission = true; return send(200, { ok: true }); }
       if (sub === "hide-jobs") { return readBody().then((b) => { state.hideJobs = !!JSON.parse(b || "{}").hide; return send(200, { ok: true }); }); }
@@ -675,6 +679,49 @@ const server = http.createServer((req, res) => {
       if (!base) return sendErr(400, "请填写接口地址");
       if (base.includes("fail")) return send(200, { ok: false, error: "接口返回 401：API Key 不正确或没有权限" });
       return send(200, { ok: true, models: ["MOSS-Transcribe", "Qwen4-35B-A3B-Uncensored"], latency_ms: 12 });
+    });
+    return;
+  }
+  if (req.method === "POST" && parts.length === 2 && parts[0] === "providers" && parts[1] === "test-transcription") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      const p = body.id ? state.providers.find((x) => x.id === body.id) : null;
+      if (!p) return sendErr(404, "供应商不存在");
+      if (!String(body.model || "")) return sendErr(400, "请先选择或填写转写模型");
+      if (!body.audio_b64) return sendErr(400, "缺少测试音频");
+      if (String(p.base_url || "").includes("fail")) {
+        return send(200, { ok: false, error: "转写接口返回 401：API Key 不正确或没有权限" });
+      }
+      return send(200, {
+        ok: true,
+        text: "こんにちは、中国万歳!",
+        segments: [{ start: 0.24, end: 2.2, text: "こんにちは、中国万歳!", speaker: "S01" }],
+        latency_ms: 320,
+      });
+    });
+    return;
+  }
+  if (req.method === "POST" && parts.length === 2 && parts[0] === "providers" && parts[1] === "test-translation") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "bad body"); }
+      const p = body.id ? state.providers.find((x) => x.id === body.id) : null;
+      if (!p) return sendErr(404, "供应商不存在");
+      if (!String(body.model || "")) return sendErr(400, "请先选择或填写翻译模型");
+      if (String(p.base_url || "").includes("fail")) {
+        return send(200, { ok: false, error: "翻译接口返回 401：API Key 不正确或没有权限" });
+      }
+      return send(200, {
+        ok: true,
+        source: "こんにちは、中国万歳!",
+        text: "你好，中国万岁！",
+        latency_ms: 180,
+      });
     });
     return;
   }

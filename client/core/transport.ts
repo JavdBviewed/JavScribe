@@ -131,6 +131,10 @@ export interface Transport {
   deleteProvider?(name: string, id: string): Promise<import("./types").ProvidersPayload>;
   /** 测试供应商连接并返回模型列表 */
   testProvider?(name: string, probe: { id?: string; name?: string; base_url?: string; api_key?: string }): Promise<import("./types").ProviderTestResult>;
+  /** 用随包样例音频测试转写接口（验证模型名与 /audio/transcriptions 返回） */
+  testTranscription?(name: string, probe: { id: string; model: string }): Promise<import("./types").ProviderTranscriptionTestResult>;
+  /** 用固定日文例句测试中文翻译接口（验证 /chat/completions 与模型） */
+  testTranslation?(name: string, probe: { id: string; model: string }): Promise<import("./types").ProviderTranslationTestResult>;
   /** 保存转写/翻译/校对用途绑定 */
   putRoles?(name: string, roles: import("./types").RolesConfig): Promise<{ roles: import("./types").RolesConfig }>;
   /** 服务端设置项；Key 错误/版本过旧等 throw(detail 或 "HTTP <status>") */

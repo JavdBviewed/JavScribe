@@ -47,6 +47,7 @@ unauthenticated (LAN policy).
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -109,24 +110,27 @@ CONFIG_ITEMS: list[tuple[str, str, str, Optional[list[str]], bool]] = [
     ("subtitle.output_dir", "输出目录（本机路径）", "string", None, False),
     ("subtitle.skip_if_exists", "字幕已存在时跳过", "bool", None, False),
     ("subtitle.overwrite", "覆盖已存在字幕", "bool", None, False),
-    ("subtitle.skip_embedded", "内嵌字幕时跳过", "enum", ["off", "target", "any"], False),
+    ("subtitle.skip_embedded", "内嵌中文字幕轨时跳过", "enum", ["off", "target", "any"], False),
     ("subtitle.embedded_langs", "内嵌字幕目标语言（逗号分隔）", "list", None, False),
     ("subtitle.marker", "字幕写入 JavScribe 指纹", "bool", None, False),
-    ("subtitle.output_mode", "字幕输出模式", "enum", ["zh", "ja_only", "bilingual"], False),
-    ("subtitle.conflict", "已有字幕时", "enum", ["auto", "skip", "overwrite", "rename"], False),
-    ("subtitle.filter_vocalisations", "过滤纯喘息 / 语气词", "bool", None, False),
+    ("subtitle.output_mode", "字幕输出", "enum", ["zh", "ja_only", "bilingual"], False),
+    ("subtitle.conflict", "已有中文字幕时", "enum", ["auto", "skip", "overwrite", "rename"], False),
+    ("subtitle.filter_vocalisations", "过滤日文喘息 / 语气词", "bool", None, False),
+    ("subtitle.show_speaker", "字幕显示说话人", "bool", None, False),
     # —— 转写供应商调用参数 ——
-    ("transcribe.chunk_target_s", "长音频分块上限（秒）", "int", None, False),
+    ("transcribe.chunk_target_s", "日语长音频分块上限（秒）", "int", None, False),
     ("transcribe.language", "转写语言", "string", None, False),
-    ("transcribe.prompt", "转写提示词", "string", None, False),
+    ("transcribe.concurrency", "日语转写并发", "int", None, False),
+    ("transcribe.timeout_s", "日语转写请求超时（秒）", "int", None, False),
+    ("transcribe.prompt", "日语热词 / 人名提示", "string", None, False),
     # —— 翻译（供应商绑定见 /roles）——
-    ("translate.target_lang", "目标语言", "string", None, False),
-    ("translate.style", "翻译风格提示", "string", None, False),
-    ("translate.glossary", "自定义术语表（每行 原文-译文）", "string", None, False),
+    ("translate.target_lang", "翻译为", "string", None, False),
+    ("translate.style", "中文翻译风格", "string", None, False),
+    ("translate.glossary", "日→中术语表（每行 日文-中文）", "string", None, False),
     ("translate.term_male", "中文默认男部位译词", "string", None, False),
     ("translate.term_female", "中文默认女部位译词", "string", None, False),
     ("translate.timeout_s", "翻译请求超时（秒）", "int", None, False),
-    ("translate.cache_enabled", "复用已翻译结果", "bool", None, False),
+    ("translate.cache_enabled", "复用中文翻译缓存", "bool", None, False),
     ("translate.openai.json_schema", "使用严格 JSON Schema", "bool", None, False),
     ("translate.openai.batch_size", "每批字幕条数", "int", None, False),
     # —— 校对（供应商绑定见 /roles）——
@@ -155,22 +159,25 @@ CONFIG_HINTS: dict[str, str] = {
     "subtitle.output_dir": "字幕落盘目录的绝对路径。留空 = 与源视频同目录（推荐）。",
     "subtitle.skip_if_exists": "目标字幕文件已存在时，该视频直接跳过、不再重复生成。",
     "subtitle.overwrite": "目标字幕已存在时，用新生成的覆盖。与「已存在时跳过」同时开启时，覆盖优先。",
-    "subtitle.skip_embedded": "off = 永不跳过；target = 仅当内嵌轨命中下方目标语言时跳过（推荐）；any = 有任意内嵌字幕轨就跳过。",
-    "subtitle.embedded_langs": "「内嵌字幕时跳过」生效时用的目标语言，如 zh、ja，逗号分隔；内嵌轨语言命中即视为已有字幕。",
+    "subtitle.skip_embedded": "off = 永不跳过；target = 仅当内嵌字幕轨命中下方目标语言（默认中文）时跳过（推荐）；any = 有任意内嵌字幕轨就跳过。",
+    "subtitle.embedded_langs": "「内嵌中文字幕轨时跳过」生效时的目标语言，如 zh、ja，逗号分隔；内嵌轨语言命中即视为已有字幕。",
     "subtitle.marker": "在生成的 srt 末尾追加 JavScribe 指纹（注释 + 0 时长 cue），用于识别本工具产出的文件；幂等，已有指纹不重复写。",
-    "subtitle.output_mode": "字幕输出：zh=仅译文（默认）；ja_only=仅日文（文件名为 <片名>.ja.srt）；bilingual=同一时间轴先日文后译文。",
+    "subtitle.output_mode": "字幕输出：zh=仅中文（默认）；ja_only=仅日文（文件名为 <片名>.ja.srt）；bilingual=同一时间轴先日文后中文。",
     "subtitle.conflict": "目标字幕已存在时：auto=沿用下方「字幕已存在时跳过」与「覆盖已存在字幕」两个旧开关（默认，保持旧行为）；skip=跳过；overwrite=覆盖；rename=另存新文件（如 <片名>.zh (2).srt，不覆盖旧结果）。",
-    "subtitle.filter_vocalisations": "在翻译和排版前过滤连续纯喘息/语气词；默认关闭。只影响字幕内容，不改时间轴。",
-    "transcribe.chunk_target_s": "长音频按停顿时切块的目标上限（秒，30~600）。默认 180；块越小越省请求、越容易中断续跑，但块边界越多。",
-    "transcribe.language": "转写接口的语言参数（ISO 639-1，如 ja）。",
-    "transcribe.prompt": "随转写请求发送的提示词（人名/专有名词等上下文），留空不发送。",
-    "translate.target_lang": "翻译目标语言（默认简体中文）。中文繁简转换依赖可选的 opencc；英文等其他语言直接交给模型。",
-    "translate.style": "翻译风格提示（如语气/口吻要求），最多 600 字；不写删句/合并/改格式的要求。",
-    "translate.glossary": "自定义术语表，每行「原文-译文」；同一行的「词1/词2-译文」表示多个原文词对应同一译文。优先级高于默认译词。",
+    "subtitle.filter_vocalisations": "在翻译和排版前过滤连续日文喘息/语气词；默认关闭。只影响字幕内容，不改时间轴。",
+    "subtitle.show_speaker": "开启后在每条字幕文本前加 [S01] 形式的说话人标记（取日语转写接口返回的 speaker，如 MOSS）；默认关闭。",
+    "transcribe.chunk_target_s": "日语长音频按停顿时切块的目标上限（秒，30~600）。默认 180；块越小越省请求、越容易中断续跑，但块边界越多。",
+    "transcribe.language": "日语转写接口的语言参数（ISO 639-1，默认 ja）。本应用主流程为日语→中文，通常保持 ja。",
+    "transcribe.concurrency": "同时进行的日语转写任务数（1~4，默认 1）。单个 MOSS 容器串行处理，保持 1；只有后端确实并行（多 worker/多实例）时再调大。",
+    "transcribe.timeout_s": "单次日语转写请求的最长等待秒数（5~3600，默认 300）。经中转或长分块时可调大。",
+    "transcribe.prompt": "随日语转写请求发送的热词/人名提示（用日文填写），留空不发送。",
+    "translate.target_lang": "翻译为（默认简体中文）。本应用主流程为日语→中文；繁体等可作为高级选项修改。",
+    "translate.style": "中文翻译风格提示（如语气/口吻要求），最多 600 字；不写删句/合并/改格式的要求。",
+    "translate.glossary": "日→中术语表，每行「日文-中文」；同一行的「词1/词2-中文」表示多个日文词对应同一译文。优先级高于默认译词。",
     "translate.term_male": "中文目标下，原文明确提到男性部位且术语表未另指定时使用的默认译词；留空由模型自译。",
     "translate.term_female": "中文目标下，原文明确提到女性部位且术语表未另指定时使用的默认译词；留空由模型自译。",
     "translate.timeout_s": "单次翻译请求的最长等待秒数（5~3600）。",
-    "translate.cache_enabled": "按原文+翻译设置复用已翻好的译文，重跑或改词表时省掉未变条目的请求。",
+    "translate.cache_enabled": "按日文原文+翻译设置复用已翻好的中文译文，重跑或改词表时省掉未变条目的请求。",
     "translate.openai.json_schema": "开启时要求接口按严格 JSON Schema 返回；中转端点不支持时关闭，改用普通 JSON 对象输出。",
     "translate.openai.batch_size": "每次发给翻译接口的字幕条数（1~200，默认 40）。",
     "polish.batch_lines": "每次发给校对模型的字幕行数。过大易让模型改错行数；默认 60。",
@@ -218,6 +225,8 @@ class ConfigError(ValueError):
 # 整数项的允许范围（未列出的项只要求正整数）
 _INT_BOUNDS: dict[str, tuple[int, int]] = {
     "transcribe.chunk_target_s": (30, 600),
+    "transcribe.concurrency": (1, 4),
+    "transcribe.timeout_s": (5, 3600),
     "translate.timeout_s": (5, 3600),
     "translate.openai.batch_size": (1, 200),
     "polish.batch_lines": (1, 1000),
@@ -737,6 +746,110 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": False, "error": str(ex)})
                 return
             self._send(200, {"ok": True, **result})
+            return
+        if len(parts) == 2 and parts[0] == "providers" and parts[1] == "test-transcription":
+            body = self._read_json_body(max_bytes=8 * 1024 * 1024)
+            if body is None:
+                return
+            cfg = self.engine.cfg
+            pid = str(body.get("id") or "").strip()
+            model = str(body.get("model") or "").strip()
+            audio_b64 = body.get("audio_b64")
+            existing = provider_lib.find_provider(cfg, pid) if pid else None
+            if not existing:
+                self._send(404, {"ok": False, "error": "供应商不存在"})
+                return
+            if not model:
+                self._send(400, {"ok": False, "error": "请先选择或填写转写模型"})
+                return
+            if not isinstance(audio_b64, str) or not audio_b64:
+                self._send(400, {"ok": False, "error": "缺少测试音频"})
+                return
+            try:
+                audio = base64.b64decode(audio_b64, validate=True)
+            except Exception:
+                self._send(400, {"ok": False, "error": "测试音频编码非法"})
+                return
+            if not audio or len(audio) > 6 * 1024 * 1024:
+                self._send(400, {"ok": False, "error": "测试音频为空或过大（≤6MB）"})
+                return
+            tcfg = cfg.get("transcribe") or {}
+            try:
+                timeout = float(tcfg.get("timeout_s") or 300)
+            except (TypeError, ValueError):
+                timeout = 300.0
+            timeout = max(5.0, min(120.0, timeout))
+            binding = provider_lib.RoleBinding(
+                "transcription", pid, str(existing.get("name") or ""),
+                str(existing.get("base_url") or ""), str(existing.get("api_key") or ""), model,
+            )
+            started = time.time()
+            try:
+                segments = provider_lib.transcribe_audio(
+                    binding, audio,
+                    filename=str(body.get("filename") or "test.wav")[:80],
+                    language=str(tcfg.get("language") or "ja"),
+                    timeout=timeout,
+                )
+            except provider_lib.ProviderError as ex:
+                self._send(200, {"ok": False, "error": str(ex)})
+                return
+            text = "".join(str(s.get("text") or "") for s in segments)
+            self._send(200, {
+                "ok": True,
+                "text": text,
+                "segments": segments,
+                "latency_ms": int(round((time.time() - started) * 1000)),
+            })
+            return
+        if len(parts) == 2 and parts[0] == "providers" and parts[1] == "test-translation":
+            body = self._read_json_body()
+            if body is None:
+                return
+            cfg = self.engine.cfg
+            pid = str(body.get("id") or "").strip()
+            model = str(body.get("model") or "").strip()
+            existing = provider_lib.find_provider(cfg, pid) if pid else None
+            if not existing:
+                self._send(404, {"ok": False, "error": "供应商不存在"})
+                return
+            if not model:
+                self._send(400, {"ok": False, "error": "请先选择或填写翻译模型"})
+                return
+            source = str(body.get("text") or "こんにちは、中国万歳!").strip()[:2000]
+            if not source:
+                self._send(400, {"ok": False, "error": "缺少测试文本"})
+                return
+            tcfg = cfg.get("translate") or {}
+            target = str(tcfg.get("target_lang") or "简体中文").strip() or "简体中文"
+            try:
+                timeout = float(tcfg.get("timeout_s") or 300)
+            except (TypeError, ValueError):
+                timeout = 300.0
+            timeout = max(5.0, min(120.0, timeout))
+            binding = provider_lib.RoleBinding(
+                "translation", pid, str(existing.get("name") or ""),
+                str(existing.get("base_url") or ""), str(existing.get("api_key") or ""), model,
+            )
+            messages = [
+                {"role": "system", "content": f"你是日文字幕翻译器。把用户给出的日文翻译成{target}，只输出译文，不要解释，不要保留日文原文。"},
+                {"role": "user", "content": source},
+            ]
+            started = time.time()
+            try:
+                translated = provider_lib.chat_text(binding, messages, temperature=0.2, timeout=timeout).strip()
+            except provider_lib.ProviderError as ex:
+                self._send(200, {"ok": False, "error": str(ex)})
+                return
+            if not translated:
+                self._send(200, {"ok": False, "error": "翻译接口返回了空内容"})
+                return
+            self._send(200, {
+                "ok": True,
+                "source": source,
+                "text": translated,
+                "latency_ms": int(round((time.time() - started) * 1000)),
+            })
             return
         if len(parts) == 2 and parts[0] == "providers" and parts[1] == "delete":
             body = self._read_json_body()

@@ -246,7 +246,6 @@ retryTest("B1 派发失败登记：指纹不变不重试（无第二次提取尝
   const f = requireFake();
   await zeroMinSizeGate(page);
   // 强制本地提取：提取失败不回退整片上传 → dispatchOne [false, {error}] → markFailed
-  await page.selectOption("#extract-select", "local");
   const d = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d, "wfr-fail.mp4"));
   try {
@@ -279,7 +278,6 @@ retryTest("B2 文件变化后自动重审：故障原因消除后重派发成功
   const real = execFileSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf-8" }).trim();
   expect(real).not.toBe("");
   await zeroMinSizeGate(page);
-  await page.selectOption("#extract-select", "local");
   const d = tmpWatchDir();
   copyFileSync(fx("video-a.mp4"), join(d, "wfr-retry.mp4"));
   try {

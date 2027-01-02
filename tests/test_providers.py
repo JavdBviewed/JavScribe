@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +51,9 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)
         self.calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": raw})
+        if self.path == "/v1/chat/completions":
+            self._json(200, {"choices": [{"message": {"content": "你好，中国万岁！"}}]})
+            return
         if self.path != "/v1/audio/transcriptions":
             self._json(404, {"error": "not found"})
             return
@@ -202,8 +206,11 @@ def _http(method: str, url: str, body: dict | None = None):
     req = urllib.request.Request(url, data=data, method=method)
     if body is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        return resp.status, json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode() or "{}")
 
 
 def test_providers_api_crud() -> None:
@@ -240,6 +247,41 @@ def test_providers_api_crud() -> None:
 
                 status, body = _http("POST", url + "/providers/test", {"id": pid})
                 assert status == 200 and body["ok"] and "MOSS-Transcribe" in body["models"], body
+
+                import base64
+                status, body = _http("POST", url + "/providers/test-transcription", {
+                    "id": pid, "model": "MOSS-Transcribe",
+                    "audio_b64": base64.b64encode(b"RIFFfakewav").decode(),
+                    "filename": "ja-hello.wav",
+                })
+                assert status == 200 and body["ok"], body
+                assert body["text"] == "こんにちは世界", body
+                assert body["segments"][1]["speaker"] == "S1", body
+                assert body["latency_ms"] >= 0
+                status, body = _http("POST", url + "/providers/test-transcription", {
+                    "id": pid, "model": "", "audio_b64": "UklGRg==",
+                })
+                assert status == 400 and not body["ok"], body
+                status, body = _http("POST", url + "/providers/test-transcription", {
+                    "id": pid, "model": "MOSS-Transcribe", "audio_b64": "!!!not-base64",
+                })
+                assert status == 400 and not body["ok"], body
+
+                status, body = _http("POST", url + "/providers/test-translation", {
+                    "id": pid, "model": "Qwen4-35B-A3B-Uncensored",
+                })
+                assert status == 200 and body["ok"], body
+                assert body["source"] == "こんにちは、中国万歳!", body
+                assert body["text"] == "你好，中国万岁！", body
+                assert body["latency_ms"] >= 0
+                status, body = _http("POST", url + "/providers/test-translation", {
+                    "id": pid, "model": "",
+                })
+                assert status == 400 and not body["ok"], body
+                status, body = _http("POST", url + "/providers/test-translation", {
+                    "id": "missing", "model": "x",
+                })
+                assert status == 404 and not body["ok"], body
 
                 status, body = _http("PUT", url + "/roles", {"roles": {
                     "transcription": {"provider": pid, "model": "MOSS-Transcribe"},

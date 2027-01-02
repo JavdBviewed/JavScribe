@@ -28,7 +28,7 @@ test("1440px 无横滚；1024px 前四列不横滚", async ({ page, request }) =
     (el) => getComputedStyle(el as HTMLElement).gridTemplateColumns.split(" ").map(parseFloat));
   expect(headCols.length).toBe(rowCols.length);
   for (let i = 0; i < headCols.length; i++) {
-    if (i === 2) continue;
+    if (i === 1) continue; // 1fr 文件列
     expect(headCols[i], `列 ${i} 表头/表体列宽应一致（模板同步）`).toBe(rowCols[i]);
   }
 

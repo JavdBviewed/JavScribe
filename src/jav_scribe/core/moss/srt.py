@@ -154,6 +154,7 @@ def build_srt_and_bilingual_records(
     *,
     mode: str = "zh",
     target_lang: str = "简体中文",
+    show_speaker: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Render SRT text and structured cue records for `zh` / `bilingual` / `ja_only`."""
     blocks: list[str] = []
@@ -179,6 +180,10 @@ def build_srt_and_bilingual_records(
                 display_text = tr_styled or ja_styled
         else:
             display_text = tr_styled
+
+        speaker = str(cue.get("speaker") or "").strip()
+        if show_speaker and speaker and display_text:
+            display_text = f"[{speaker}] {display_text}"
 
         records.append(
             {

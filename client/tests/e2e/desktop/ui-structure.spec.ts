@@ -66,10 +66,10 @@ test("拖放区结构（桌面措辞：本机提取、无大小限制）", async
   await expect(drop).toHaveAttribute("role", "button");
   await expect(drop).toHaveAttribute("tabindex", "0");
   await expect(drop).toHaveAttribute("aria-label", "选择影片文件");
-  await expect(drop.locator(".drop-main")).toHaveText("拖入影片或日文字幕，或点击选择文件");
-  // 单体版：不再区分上传/提取模式，直接说明支持的格式与已有字幕导入
+  await expect(drop.locator(".drop-main")).toHaveText("拖入日语影片或日文字幕，或点击选择文件");
+  // 单体版：不再区分上传/提取模式，直接说明日语转写与已有日文字幕导入
   const hint = drop.locator(".muted.small").first();
-  await expect(hint).toHaveText(/也支持已有日文字幕 \.srt/);
+  await expect(hint).toHaveText(/\.srt：跳过转写，只翻译为中文/);
   await expect(hint).not.toHaveText(/1\.6GB/);
   await expect(page.locator("#file")).toBeHidden();
   expect(await page.locator("#file").getAttribute("accept")).toContain(".mp4");
@@ -122,9 +122,9 @@ test("任务看板结构（列序/筛选/分页/空态）", async ({ page }) => 
   expect(await page.locator("#job-stats").count()).toBe(0);
   const filters = page.locator("#job-filter button");
   // 0.2.57：新增「中断」筛选桶（仅账本行）
-  await expect(filters).toHaveCount(10);
+  await expect(filters).toHaveCount(11);
   expect(await filters.evaluateAll((els) => els.map((e) => e.textContent))).toEqual([
-    "全部 0", "进行中 0", "排队中 0", "提取中 0", "转译中 0", "完成 0", "跳过 0", "失败 0", "已暂停 0", "中断 0",
+    "全部 0", "进行中 0", "排队中 0", "提取音轨 0", "转写日语 0", "翻译中文 0", "完成 0", "跳过 0", "失败 0", "已暂停 0", "中断 0",
   ]);
   await expect(filters.nth(0)).toHaveClass(/on/);
   await expect(page.locator("#job-pager")).toBeHidden();
