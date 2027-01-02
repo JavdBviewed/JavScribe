@@ -552,6 +552,9 @@ a.tag.tag-up:hover { transform: translate(1px, -1px); box-shadow: 0 2px 6px rgba
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .seg button:disabled { opacity: 0.4; cursor: default; }
+/* 设置页分段控件（上传音频格式） */
+.cfg-seg { align-self: flex-start; flex-wrap: wrap; }
+.cfg-row.dirty .cfg-seg { box-shadow: 0 0 0 1px var(--accent); }
 .job-pause-all {
   border-color: var(--line-strong);
   color: var(--muted);

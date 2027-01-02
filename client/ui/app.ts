@@ -5948,6 +5948,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       overwrite: "覆盖",
       rename: "另存新文件",
     },
+    "transcribe.audio_format": {
+      wav: "WAV",
+      flac: "FLAC",
+      mp3: "MP3",
+      opus: "opus",
+    },
     "infer.device": {
       auto: "auto · 引擎自选",
       cpu: "cpu · 纯 CPU（慢）",
@@ -5993,6 +5999,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     "scan.subtitle_patterns": "判定「该视频已有字幕文件」的后缀，如 .zh.srt, .srt：同目录存在 <片名>+<后缀> 即视为已有字幕。",
     "scan.recurse": "「扫描目录」时是否递归进入子目录。",
     "storage.retention_days": "服务端自动清理周期：inbox 里的上传音轨与生成字幕副本，超过 N 天未被引用即删除；落在影片旁的成品字幕不受影响。",
+    "transcribe.audio_format": "上传给转写接口的分块音频格式。wav = 保持旧行为（默认）；flac = 无损压缩，约省一半体积；mp3 / opus = 有损压缩，体积更小。非 wav 需要本机安装 ffmpeg 转码，转写服务端会用 ffmpeg 解码，效果一致。",
   };
   // 各分区的「启用」项：未勾选时其余项置灰（仍可编辑）
   const GATE_SEC: Record<string, string> = {
@@ -6029,6 +6036,35 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   document.addEventListener("focusout", (ev) => {
     const h = (ev.target as HTMLElement).closest?.(".help");
     if (h) (h as HTMLElement).classList.remove("flip", "edge-l", "edge-r");
+  });
+
+  // 分段控件（上传音频格式）：点击按钮写入隐藏输入，由所在表单的脏检测监听 input 事件
+  function syncCfgSeg(hidden: HTMLInputElement): void {
+    const seg = hidden.parentElement?.querySelector<HTMLElement>(".cfg-seg");
+    if (!seg) return;
+    for (const b of Array.from(seg.querySelectorAll<HTMLButtonElement>("button"))) {
+      const on = (b.dataset.val || "") === hidden.value;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest<HTMLButtonElement>(".cfg-seg button");
+    if (!btn) return;
+    const seg = btn.closest<HTMLElement>(".cfg-seg");
+    const hidden = seg?.parentElement?.querySelector<HTMLInputElement>("input[type=hidden]");
+    if (!seg || !hidden) return;
+    const val = btn.dataset.val || "";
+    if (hidden.value === val) return;
+    hidden.value = val;
+    syncCfgSeg(hidden);
+    hidden.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  document.addEventListener("input", (ev) => {
+    const target = ev.target;
+    if (target instanceof HTMLInputElement && target.type === "hidden") syncCfgSeg(target);
   });
 
   function showModal(title: string) {
@@ -6327,6 +6363,16 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       return `<label class="cfg-row chk-row" data-path="${esc(it.path)}" data-base="${esc(base)}">
       <input type="checkbox" id="${id}"${it.value ? " checked" : ""}>
       ${lab(it.label)}</label>`;
+    }
+    if (it.type === "enum" && it.path === "transcribe.audio_format") {
+      const zh = ENUM_ZH[it.path] || {};
+      const cur = it.value == null ? "" : String(it.value);
+      const btns = (it.options || []).map((o: string) =>
+        `<button type="button" class="${o === cur ? "on" : ""}" data-val="${esc(o)}" aria-pressed="${o === cur ? "true" : "false"}">${esc(zh[o] || o)}</button>`).join("");
+      return `<div class="cfg-row" data-path="${esc(it.path)}" data-base="${esc(base)}">
+      ${lab(it.label)}
+      <input type="hidden" id="${id}" value="${esc(cur)}">
+      <div class="seg cfg-seg" role="group" aria-label="${esc(it.label)}">${btns}</div></div>`;
     }
     if (it.type === "enum") {
       const zh = ENUM_ZH[it.path] || {};
@@ -7479,7 +7525,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     ]);
     const perfItems = pickPaths([
       "transcribe.concurrency", "transcribe.timeout_s",
-      "transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt",
+      "transcribe.chunk_target_s", "transcribe.audio_format", "transcribe.language", "transcribe.prompt",
     ]);
     const storageItems = pickPaths(["storage.retention_days", "translate.cache_enabled"]);
     const SUB_ADVANCED = new Set([

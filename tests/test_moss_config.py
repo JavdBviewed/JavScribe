@@ -24,6 +24,7 @@ def test_defaults_are_provider_only():
     assert DEFAULTS["roles"]["translation"] == {"provider": "", "model": ""}
     assert DEFAULTS["roles"]["proofread"] == {"provider": "", "model": ""}
     assert DEFAULTS["transcribe"]["chunk_target_s"] == 180
+    assert DEFAULTS["transcribe"]["audio_format"] == "wav"
     assert DEFAULTS["transcribe"]["language"] == "ja"
     assert DEFAULTS["transcribe"]["concurrency"] == 1
     assert DEFAULTS["subtitle"]["output_mode"] == "zh"
@@ -41,7 +42,7 @@ def test_defaults_are_provider_only():
 
 def test_config_spec_has_only_provider_era_items():
     for path in ("subtitle.output_mode", "subtitle.conflict", "subtitle.filter_vocalisations",
-                 "transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt",
+                 "transcribe.chunk_target_s", "transcribe.audio_format", "transcribe.language", "transcribe.prompt",
                  "translate.target_lang", "translate.style", "translate.glossary",
                  "translate.timeout_s", "translate.cache_enabled",
                  "translate.openai.json_schema", "translate.openai.batch_size",
@@ -61,6 +62,7 @@ def test_validate_new_items():
         "subtitle.output_mode": "bilingual",
         "subtitle.conflict": "rename",
         "transcribe.chunk_target_s": 240,
+        "transcribe.audio_format": "flac",
         "transcribe.language": "ja",
         "translate.glossary": "元気-活力\nテスト-测试",
         "translate.openai.batch_size": 20,
@@ -71,6 +73,7 @@ def test_validate_new_items():
     apply_config_updates(cfg, updates)
     assert cfg["subtitle"]["output_mode"] == "bilingual"
     assert cfg["transcribe"]["chunk_target_s"] == 240
+    assert cfg["transcribe"]["audio_format"] == "flac"
     assert cfg["translate"]["glossary"].startswith("元気")  # 多行文本保留
     assert cfg["polish"]["batch_lines"] == 80
 
@@ -80,6 +83,8 @@ def test_validate_new_items():
     {"subtitle.conflict": "merge"},
     {"transcribe.chunk_target_s": 10},
     {"transcribe.chunk_target_s": 1000},
+    {"transcribe.audio_format": "ogg"},
+    {"transcribe.audio_format": "WAV"},
     {"translate.openai.batch_size": 0},
     {"polish.batch_lines": 1001},
     {"polish.timeout_s": 2},
@@ -99,6 +104,8 @@ def test_config_view_values_and_hints():
     view = {item["path"]: item for item in build_config_view(cfg)}
     assert view["subtitle.output_mode"]["value"] == "ja_only"
     assert view["subtitle.conflict"]["options"] == ["auto", "skip", "overwrite", "rename"]
+    assert view["transcribe.audio_format"]["options"] == ["wav", "flac", "mp3", "opus"]
+    assert "hint" in view["transcribe.audio_format"]
     assert view["translate.target_lang"]["value"] == "简体中文"
     assert view["translate.openai.batch_size"]["value"] == 30
     assert "hint" in view["transcribe.prompt"]

@@ -35,6 +35,7 @@ const CONFIG_ITEMS = [
   ["subtitle.filter_vocalisations", "过滤日文喘息 / 语气词", "bool", null, false, false],
   ["subtitle.show_speaker", "字幕显示说话人", "bool", null, false, false],
   ["transcribe.chunk_target_s", "日语长音频分块上限（秒）", "int", null, false, 180],
+  ["transcribe.audio_format", "上传音频格式", "enum", ["wav", "flac", "mp3", "opus"], false, "wav"],
   ["transcribe.language", "转写语言", "string", null, false, "ja"],
   ["transcribe.concurrency", "日语转写并发", "int", null, false, 1],
   ["transcribe.timeout_s", "日语转写请求超时（秒）", "int", null, false, 300],

@@ -239,13 +239,14 @@ test("retryJob IPC：201 新任务 / 409 无可重试 / 404 不存在（文案�
   expect(r3.error).toBe("任务不存在（已过期）");
 });
 
-test("config IPC：getConfig 34 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
+test("config IPC：getConfig 35 项 + putConfig 成功/校验/坏 JSON", async ({ page }) => {
   const g = await icall(page, "getConfig", "mock");
   expect(g.ok).toBe(true);
   const items = g.data as Array<{ path: string; value: unknown; secret?: boolean }>;
-  expect(items).toHaveLength(34);
+  expect(items).toHaveLength(35);
   const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
   expect(byPath["transcribe.chunk_target_s"].value).toBe(180);
+  expect(byPath["transcribe.audio_format"].value).toBe("wav");
   expect(byPath["transcribe.concurrency"].value).toBe(1);
   expect(byPath["transcribe.timeout_s"].value).toBe(300);
   expect(byPath["subtitle.show_speaker"].value).toBe(false);
@@ -263,6 +264,9 @@ test("config IPC：getConfig 34 项 + putConfig 成功/校验/坏 JSON", async (
   const p3 = await icall(page, "putConfig", "mock", JSON.stringify({ "storage.retention_days": 0 }));
   expect(p3.ok).toBe(false);
   expect(p3.error).toContain("需要正整数");
+  const p3b = await icall(page, "putConfig", "mock", JSON.stringify({ "transcribe.audio_format": "ogg" }));
+  expect(p3b.ok).toBe(false);
+  expect(p3b.error).toContain("需要取值为");
   // 坏 JSON
   const p4 = await icall(page, "putConfig", "mock", "not-json");
   expect(p4.ok).toBe(false);

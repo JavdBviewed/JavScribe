@@ -257,9 +257,10 @@ def _parse_segments(payload: Any) -> list[dict[str, Any]]:
 
 def transcribe_audio(
     binding: RoleBinding,
-    wav_bytes: bytes,
+    audio_bytes: bytes,
     *,
     filename: str = "audio.wav",
+    content_type: str = "audio/wav",
     language: str = "ja",
     prompt: str = "",
     timeout: float = 300,
@@ -270,15 +271,15 @@ def transcribe_audio(
         fields["language"] = language
     if prompt:
         fields["prompt"] = prompt
-    body, content_type = _multipart(
-        fields, file_field="file", filename=filename, file_bytes=wav_bytes, content_type="audio/wav",
+    body, boundary = _multipart(
+        fields, file_field="file", filename=filename, file_bytes=audio_bytes, content_type=content_type,
     )
     url = binding.api_root + "/audio/transcriptions"
     _, data, _ = _request(
         url,
         method="POST",
         body=body,
-        headers={"Content-Type": content_type},
+        headers={"Content-Type": boundary},
         api_key=binding.api_key,
         timeout=timeout,
     )
