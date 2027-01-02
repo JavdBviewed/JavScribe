@@ -45,6 +45,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         if not (self.headers.get("Authorization") or "").startswith("Bearer "):
             self._json(401, {"error": "unauthorized"})
             return
+        self.calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": b""})
         self._json(200, {"object": "list", "data": [{"id": "MOSS-Transcribe"}, {"id": "Qwen4-35B-A3B-Uncensored"}]})
 
     def do_POST(self) -> None:
@@ -315,6 +316,84 @@ def test_providers_api_crud() -> None:
         srv.shutdown()
         srv.server_close()
     print("  test_providers_api_crud OK")
+
+
+def test_provider_test_does_not_reuse_key_on_base_url_change() -> None:
+    """改接口地址测试/保存时不得沿用已存 API Key；同址或仅按 id 才可复用。"""
+    srv1, base1 = _start_provider()
+    srv2, base2 = _start_provider()
+    try:
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            cfg_path = td / "config.json"
+            cfg_path.write_text(json.dumps({"profile": "default", "profiles": {"default": {}}}), encoding="utf-8")
+            cfg = {"providers": [], "roles": {}, "api": {"key": ""}}
+            engine = FakeEngine(cfg)
+            http = ProgressHTTP(engine, host="127.0.0.1", port=0, profile="default",
+                                inbox_dir=td / "inbox", config_path=cfg_path)
+            http.start()
+            try:
+                url = f"http://127.0.0.1:{http.server.server_address[1]}"
+                status, body = _http("POST", url + "/providers", {
+                    "name": "家庭中转", "base_url": base1, "api_key": "secret-key",
+                })
+                assert status == 200 and body["ok"], body
+                pid = body["provider"]["id"]
+
+                # 改地址 + 不带新 Key → 拒绝，且不会向新地址发任何请求
+                _ProviderHandler.calls.clear()
+                status, body = _http("POST", url + "/providers/test", {
+                    "id": pid, "base_url": base2,
+                })
+                assert status == 400 and not body["ok"], (status, body)
+                assert _ProviderHandler.calls == [], _ProviderHandler.calls
+
+                # 改地址 + 显式新 Key → 使用新 Key
+                _ProviderHandler.calls.clear()
+                status, body = _http("POST", url + "/providers/test", {
+                    "id": pid, "base_url": base2, "api_key": "new-key",
+                })
+                assert status == 200 and body["ok"], body
+                assert _ProviderHandler.calls[-1]["auth"] == "Bearer new-key"
+
+                # 同址（含尾斜杠差异）留空 Key → 复用已存 Key
+                _ProviderHandler.calls.clear()
+                status, body = _http("POST", url + "/providers/test", {
+                    "id": pid, "base_url": base1 + "/", "api_key": "",
+                })
+                assert status == 200 and body["ok"], body
+                assert _ProviderHandler.calls[-1]["auth"] == "Bearer secret-key"
+
+                # 仅按 id 测试 → 复用已存 Key
+                _ProviderHandler.calls.clear()
+                status, body = _http("POST", url + "/providers/test", {"id": pid})
+                assert status == 200 and body["ok"], body
+                assert _ProviderHandler.calls[-1]["auth"] == "Bearer secret-key"
+
+                # 保存改地址 + 留空 Key → 拒绝，配置里旧 Key 不被带到新地址
+                status, body = _http("POST", url + "/providers", {
+                    "id": pid, "name": "家庭中转", "base_url": base2, "api_key": "",
+                })
+                assert status == 400 and not body["ok"], (status, body)
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                prov = saved["profiles"]["default"]["providers"][0]
+                assert prov["base_url"] == base1 and prov["api_key"] == "secret-key"
+
+                # 保存改地址 + 显式新 Key → 通过并写入新 Key
+                status, body = _http("POST", url + "/providers", {
+                    "id": pid, "name": "家庭中转", "base_url": base2, "api_key": "new-key",
+                })
+                assert status == 200 and body["ok"], (status, body)
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                prov = saved["profiles"]["default"]["providers"][0]
+                assert prov["base_url"] == base2 and prov["api_key"] == "new-key"
+            finally:
+                http.stop()
+    finally:
+        for srv in (srv1, srv2):
+            srv.shutdown()
+            srv.server_close()
+    print("  test_provider_test_does_not_reuse_key_on_base_url_change OK")
 
 
 if __name__ == "__main__":

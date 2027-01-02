@@ -1,6 +1,6 @@
 """Prometheus text-format metrics for serve（方案 A：stdlib 手拼，零依赖）。
 
-挂 progress_api 的 /metrics（与 /jobs 同敏感级：无鉴权、仅内网）。
+挂 progress_api 的 /metrics（与 /jobs 同敏感级，经本地访问令牌守卫）。
 数据底座 = Engine 内存态（Job/Task dataclass，现成）。
 
 Counter 语义说明：/jobs 列表有 200 条上限（超出弹最旧），若每次渲染直接
@@ -299,4 +299,3 @@ class LiveSampler:
             "gpu": gpu,
             "history": hist,
         }
-

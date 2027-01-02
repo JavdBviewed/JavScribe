@@ -18,6 +18,10 @@ if (process.env.MOCK_COUNT_FILE) {
 }
 const VERSION = process.argv[3] || "0.1.0"; // 由 playwright config 传入 web 当前版本（同版本基线）
 const GOOD_KEY = "mock-key-123";
+// 本地核心模式（客户端拉起）：带随机访问令牌与客户端版本握手；普通 8302 mock 不启用
+const LOCAL_TOKEN = (process.env.JAVSCRIBE_LOCAL_TOKEN || "").trim();
+const CLIENT_VERSION = (process.env.JAVSCRIBE_CLIENT_VERSION || "").trim();
+const IS_LOCAL_CORE = !!LOCAL_TOKEN;
 
 // ---- 配置项（与 serve progress_api.py CONFIG_ITEMS 一一对应）----
 const CONFIG_ITEMS = [
@@ -362,6 +366,35 @@ const server = http.createServer((req, res) => {
     return true;
   };
 
+  // ---- 本地核心模式防护：Host 回环 + Origin 同源/空 + 令牌（/local/identity 只做握手） ----
+  if (IS_LOCAL_CORE) {
+    const port = server.address()?.port;
+    const hostHdr = String(req.headers.host || "").toLowerCase();
+    const allowedHosts = new Set([
+      "127.0.0.1", `127.0.0.1:${port}`,
+      "localhost", `localhost:${port}`,
+      "[::1]", `[::1]:${port}`,
+    ]);
+    if (!allowedHosts.has(hostHdr)) return sendErr(403, "forbidden host");
+    const origin = req.headers.origin;
+    if (typeof origin === "string") {
+      const o = origin.toLowerCase();
+      const allowedOrigins = new Set([
+        "null",
+        "http://127.0.0.1", `http://127.0.0.1:${port}`,
+        "http://localhost", `http://localhost:${port}`,
+        "http://[::1]", `http://[::1]:${port}`,
+      ]);
+      if (!allowedOrigins.has(o)) return sendErr(403, "forbidden origin");
+    }
+    if (req.method === "GET" && parts.length === 2 && parts[0] === "local" && parts[1] === "identity") {
+      return send(200, {
+        ok: true, app: "JavScribe", version: CLIENT_VERSION || state.version, local_core: true, api: 1,
+      });
+    }
+    if (String(req.headers["x-javscribe-token"] || "") !== LOCAL_TOKEN) return sendErr(401, "unauthorized");
+  }
+
   // ---- 测试控制口 ----
   if (parts[0] === "_mock") {
     const readBody = () => new Promise((r) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => r(b)); });
@@ -526,7 +559,14 @@ const server = http.createServer((req, res) => {
           else if (f.status === "error" || f.status === "canceled") stats.failed++;
         }
       }
-      return send(200, { ok: true, app: "JavScribe", version: state.version, profile: "default", device: "cuda", stats, paused: state.queuePaused, batch_paused: [...state.batchPaused], jobs: state.hideJobs ? [] : [...state.jobs.values()].map((j) => jobToDict(j)) });
+      return send(200, {
+        ok: true, app: "JavScribe",
+        version: IS_LOCAL_CORE ? (CLIENT_VERSION || state.version) : state.version,
+        ...(IS_LOCAL_CORE ? { local_core: true } : {}),
+        profile: "default", device: "cuda", stats, paused: state.queuePaused,
+        batch_paused: [...state.batchPaused],
+        jobs: state.hideJobs ? [] : [...state.jobs.values()].map((j) => jobToDict(j)),
+      });
     }
     if (parts[0] === "ready") {
       const LABELS = {
