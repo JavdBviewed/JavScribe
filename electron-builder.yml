@@ -15,12 +15,13 @@ directories:
 files:
   - client/dist-desktop/**/*
   - "!**/*.map"
-# 随包静态 ffmpeg（extraResources 不进 asar；运行时 process.resourcesPath/ffmpeg）
-# 优先级：JAVSCRIBE_FFMPEG 环境变量 > 随包 > 系统 PATH（client/desktop/main.ts findFfmpeg）
+# 随包静态 ffmpeg / ffprobe（extraResources 不进 asar；运行时 process.resourcesPath）
+# 优先级：JAVSCRIBE_FFMPEG 环境变量 > JAVSCRIBE_FFMPEG_DIR > 随包 > 系统 PATH
+# （client/desktop/main.ts findFfmpeg/findFfprobe；核心侧见 src/jav_scribe/core/ffmpeg_tools.py）
 extraResources:
   - from: client/packaging/ffmpeg
     to: .
-    filter: ["ffmpeg", "ffmpeg.exe"]
+    filter: ["ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"]
   # 本地处理核心（PyInstaller 产物；CI/发布前由 python -m PyInstaller jav-scribe-serve.spec 构建）
   - from: dist
     to: .

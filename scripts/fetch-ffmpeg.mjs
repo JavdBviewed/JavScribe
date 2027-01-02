@@ -1,9 +1,10 @@
 // 拉取 BtbN 静态 ffmpeg 构建到 client/packaging/ffmpeg/（electron-builder extraResources 源）。
 //   node scripts/fetch-ffmpeg.mjs [win|linux]   （缺省 = 当前平台）
-// 幂等：目标已存在且 JAVSCRIBE_FFMPEG_FORCE !== "1" 时直接跳过。
+// 同时提取 ffmpeg 与 ffprobe：内嵌字幕探测（subprobe.py / main.ts findFfprobe）依赖 ffprobe。
+// 幂等：ffmpeg 与 ffprobe 均已存在且 JAVSCRIBE_FFMPEG_FORCE !== "1" 时直接跳过。
 // 下载源：BtbN/FFmpeg-Builds latest release（GPL 静态构建，非 shared）：
-//   linux: 资产名以 -linux64-gpl.tar.xz 结尾  → ffmpeg
-//   win:   资产名以 -win64-gpl.zip 结尾       → bin/ffmpeg.exe
+//   linux: 资产名以 -linux64-gpl.tar.xz 结尾  → ffmpeg、ffprobe
+//   win:   资产名以 -win64-gpl.zip 结尾       → bin/ffmpeg.exe、bin/ffprobe.exe
 // BtbN 2026-09 起资产命名多次变化（master-latest ↔ N-<build>-g<hash> 互换、标签互换、
 // 资产原地重传），下载 URL 会瞬时 404/500：
 //   1) 不硬编码资产文件名：走 GitHub API 查 browser_download_url，同名匹配取 size 最大者
@@ -15,7 +16,7 @@
 // 解压依赖系统 tar（linux GNU tar 自动识别 xz；win10+ bsdtar 识别 zip/xz）。
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,13 +33,21 @@ const LEGACY_NAME = isWin
   ? "ffmpeg-master-latest-win64-gpl.zip"
   : "ffmpeg-master-latest-linux64-gpl.tar.xz";
 const API_URL = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest";
-const BIN_NAME = isWin ? "ffmpeg.exe" : "ffmpeg";
+const TOOLS = ["ffmpeg", "ffprobe"];
+const BIN_NAMES = TOOLS.map((tool) => (isWin ? `${tool}.exe` : tool));
+// 最小体积门槛：防把错误页/损坏产物当二进制装上
+const MIN_SIZE = {
+  ffmpeg: 20 * 1024 * 1024,
+  "ffmpeg.exe": 20 * 1024 * 1024,
+  ffprobe: 2 * 1024 * 1024,
+  "ffprobe.exe": 2 * 1024 * 1024,
+};
 const STAGE = resolve(ROOT, "client/packaging/ffmpeg");
-const TARGET = join(STAGE, BIN_NAME);
+const TARGETS = BIN_NAMES.map((name) => join(STAGE, name));
 const MAX_ATTEMPTS = 5;
 
-if (existsSync(TARGET) && process.env.JAVSCRIBE_FFMPEG_FORCE !== "1") {
-  console.log(`[fetch-ffmpeg] 已存在，跳过：${TARGET}`);
+if (TARGETS.every((t) => existsSync(t)) && process.env.JAVSCRIBE_FFMPEG_FORCE !== "1") {
+  console.log(`[fetch-ffmpeg] ffmpeg/ffprobe 已存在，跳过：${STAGE}`);
   process.exit(0);
 }
 
@@ -70,6 +79,36 @@ function downloadTo(url, archive) {
   const size = statSync(archive).size;
   if (size < 30 * 1024 * 1024) throw new Error(`下载文件过小（${size} B），疑似错误页`);
   return size;
+}
+
+/** 原子替换目标：先写临时文件再改名，失败时保留已存在的旧二进制 */
+function installBinary(src, dest) {
+  const tmpDest = `${dest}.tmp-${process.pid}`;
+  const backup = `${dest}.bak-${process.pid}`;
+  try {
+    copyFileSync(src, tmpDest);
+    if (!isWin) chmodSync(tmpDest, 0o755);
+    try {
+      renameSync(tmpDest, dest);
+    } catch {
+      // Windows 目标被占用/覆盖受限时的兜底：先备份旧文件，换入失败则还原
+      rmSync(backup, { force: true });
+      try {
+        renameSync(dest, backup);
+      } catch { /* 旧文件不存在 */ }
+      try {
+        renameSync(tmpDest, dest);
+      } catch (e) {
+        try {
+          renameSync(backup, dest);
+        } catch { /* 还原失败只能上报 */ }
+        throw e;
+      }
+      rmSync(backup, { force: true });
+    }
+  } finally {
+    rmSync(tmpDest, { force: true });
+  }
 }
 
 const work = join(tmpdir(), `javscribe-ffmpeg-${plat}-${Date.now()}`);
@@ -119,32 +158,41 @@ try {
   const t = spawnSync("tar", ["-xf", archive, "-C", work], { stdio: "inherit" });
   if (t.status !== 0) process.exit(t.status ?? 1);
 
-  // fs 遍历（不依赖系统 find——Windows 的 find 是文本搜索工具）
-  const found = [];
+  // fs 遍历（不依赖系统 find——Windows 的 find 是文本搜索工具）；每个工具取体积最大的那个
+  const found = new Map();
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, e.name);
       if (e.isDirectory()) walk(full);
-      else if (e.isFile() && e.name === BIN_NAME) found.push(full);
+      else if (e.isFile() && BIN_NAMES.includes(e.name)) {
+        const prev = found.get(e.name);
+        if (!prev || statSync(full).size > statSync(prev).size) found.set(e.name, full);
+      }
     }
   };
   walk(work);
-  if (!found.length) throw new Error(`解压产物中未找到 ${BIN_NAME}`);
+  const missing = BIN_NAMES.filter((name) => !found.has(name));
+  if (missing.length) throw new Error(`解压产物中未找到 ${missing.join("、")}`);
+
   mkdirSync(STAGE, { recursive: true });
-  rmSync(TARGET, { force: true });
-  copyFileSync(found[0], TARGET);
-  if (!isWin) chmodSync(TARGET, 0o755);
-  const finalSize = statSync(TARGET).size;
-  if (finalSize < 20 * 1024 * 1024) throw new Error(`ffmpeg 过小（${finalSize} B）`);
-  // 冒烟：确认可执行
-  const v = spawnSync(TARGET, ["-version"], { encoding: "utf8" });
-  if (v.status !== 0 || v.error) {
-    throw new Error(
-      `ffmpeg -version 失败（status=${v.status} spawnErr=${v.error ? v.error.code + ":" + v.error.message : "none"}）` +
-      ` stdout=${(v.stdout || "").slice(0, 300)} stderr=${(v.stderr || "").slice(0, 300)}`,
+  for (const name of BIN_NAMES) {
+    const src = found.get(name);
+    const dest = join(STAGE, name);
+    const size = statSync(src).size;
+    if (size < MIN_SIZE[name]) throw new Error(`${name} 过小（${size} B）`);
+    installBinary(src, dest);
+    // 冒烟：确认可执行
+    const v = spawnSync(dest, ["-version"], { encoding: "utf8" });
+    if (v.status !== 0 || v.error) {
+      throw new Error(
+        `${name} -version 失败（status=${v.status} spawnErr=${v.error ? v.error.code + ":" + v.error.message : "none"}）` +
+        ` stdout=${(v.stdout || "").slice(0, 300)} stderr=${(v.stderr || "").slice(0, 300)}`,
+      );
+    }
+    console.log(
+      `[fetch-ffmpeg] 完成 → ${dest}（${Math.round(size / 1024 / 1024)} MB，${(v.stdout || "").split("\n")[0]}）`,
     );
   }
-  console.log(`[fetch-ffmpeg] 完成 → ${TARGET}（${Math.round(finalSize / 1024 / 1024)} MB，${v.stdout.split("\n")[0]}）`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

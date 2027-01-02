@@ -6,9 +6,9 @@
 //   C 已在线：端口已有实例 → 直接复用，不重复拉起（MOCK_COUNT_FILE 计数断言）
 import { test as base, expect, _electron as electron } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DIST, MOCK, MOCK_KEY, assertDistBuilt, ensureFixtures, goView, mockReset } from "./helpers";
 
@@ -25,12 +25,19 @@ function killPort(port: number): void {
   } catch { /* 端口无进程 / 无 lsof：忽略 */ }
 }
 
-/** Shebang wrapper：客户端 spawn(cmd, ["--port", N]) → node 执行 mock-serve.mjs */
-function makeWrapper(countFile: string): string {
+/** Shebang wrapper：客户端 spawn(cmd, ["--port", N]) → node 执行 mock-serve.mjs
+ *  envFile 传入时，启动前把核心收到的 JAVSCRIBE_FFMPEG* / JAVSCRIBE_SERVE_LOG 落盘供断言 */
+function makeWrapper(countFile: string, envFile?: string): string {
   const p = join(tmpdir(), `ls-mock-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}.cjs`);
+  const capture = envFile
+    ? `require("node:fs").writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({` +
+      ` JAVSCRIBE_FFMPEG: process.env.JAVSCRIBE_FFMPEG || "",` +
+      ` JAVSCRIBE_FFMPEG_DIR: process.env.JAVSCRIBE_FFMPEG_DIR || "",` +
+      ` JAVSCRIBE_SERVE_LOG: process.env.JAVSCRIBE_SERVE_LOG || "" }));\n`
+    : "";
   writeFileSync(
     p,
-    `#!/usr/bin/env node\nprocess.env.MOCK_COUNT_FILE = ${JSON.stringify(countFile)};\nimport(${JSON.stringify(pathToFileURL(MOCK_SERVE).href)});\n`,
+    `#!/usr/bin/env node\nprocess.env.MOCK_COUNT_FILE = ${JSON.stringify(countFile)};\n${capture}import(${JSON.stringify(pathToFileURL(MOCK_SERVE).href)});\n`,
     "utf-8",
   );
   chmodSync(p, 0o755);
@@ -92,10 +99,15 @@ async function waitForLocalEngine(page: import("@playwright/test").Page, name = 
 
 test("A 检测 + 自动拉起：本地核心运行中并登记在线", async ({ userData }, testInfo) => {
   const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
-  const wrapper = makeWrapper(countFile);
+  const envFile = join(tmpdir(), `ls-env-${testInfo.workerIndex}-${Date.now()}.json`);
+  // 假 ffmpeg：只为验证主进程把解析结果原样传给核心（本用例不真的提取）
+  const fakeFf = join(tmpdir(), `ls-ffmpeg-${testInfo.workerIndex}-${Date.now()}`);
+  writeFileSync(fakeFf, "", "utf-8");
+  const wrapper = makeWrapper(countFile, envFile);
   const app = await launchLS(userData, {
     JAVSCRIBE_LOCAL_SERVE_CMD: wrapper,
     JAVSCRIBE_LOCAL_SERVE_PORT: String(PORT_A),
+    JAVSCRIBE_FFMPEG: fakeFf,
   });
   try {
     const page = await app.firstWindow();
@@ -106,10 +118,27 @@ test("A 检测 + 自动拉起：本地核心运行中并登记在线", async ({ 
     const health = await (await page.request.get(`http://127.0.0.1:${PORT_A}/health`)).json();
     expect(health.ok).toBe(true);
     expect(countLines(countFile)).toBe(1);
+    // 拉起核心时显式传 ffmpeg 位置与统一日志路径
+    const env = JSON.parse(readFileSync(envFile, "utf-8")) as Record<string, string>;
+    expect(env.JAVSCRIBE_FFMPEG).toBe(fakeFf);
+    expect(env.JAVSCRIBE_FFMPEG_DIR).toBe(dirname(fakeFf));
+    const serveLog = join(userData, "local-serve.log");
+    expect(env.JAVSCRIBE_SERVE_LOG).toBe(serveLog);
+    // 核心写到 JAVSCRIBE_SERVE_LOG 的内容，主进程日志中心按同一路径读得到
+    const marker = `serve-log-marker-${Date.now()}`;
+    appendFileSync(serveLog, `${marker}\n`, "utf-8");
+    const tail = await page.evaluate(async () =>
+      await (window as unknown as {
+        javDesktop: { logs: { tail(p: Record<string, unknown>): Promise<{ lines: string[]; serveLogPath: string | null }> } };
+      }).javDesktop.logs.tail({ source: "serve" }));
+    expect(tail.serveLogPath).toBe(serveLog);
+    expect(tail.lines.join("\n")).toContain(marker);
   } finally {
     await app.close().catch(() => {});
     killPort(PORT_A);
-    try { rmSync(wrapper, { force: true }); } catch { /* 忽略 */ }
+    for (const f of [wrapper, envFile, fakeFf]) {
+      try { rmSync(f, { force: true }); } catch { /* 忽略 */ }
+    }
   }
 });
 

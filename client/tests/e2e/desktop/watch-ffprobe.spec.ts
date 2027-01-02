@@ -6,9 +6,10 @@
 //   让探测路径真实执行。
 //
 // 假 ffprobe 契约（与 main.ts findFfprobe + sub-embed.probeArgs 对齐）：
-//   - findFfprobe 第一优先级读 env JAVSCRIBE_FFMPEG_DIR、要求 <dir>/ffprobe 存在 → 本 spec
-//     在 app fixture 里 launchApp(userData, { JAVSCRIBE_FFMPEG_DIR: fakeDir })；extraEnv 在
-//     launchApp 内 spread 最后，覆盖 ffmpegEnv() 与 PATH 兜底；
+//   - findFfprobe 在 JAVSCRIBE_FFMPEG 同目录之后读 env JAVSCRIBE_FFMPEG_DIR、要求 <dir>/ffprobe
+//     存在 → 本 spec 在 app fixture 里 launchApp(userData, { JAVSCRIBE_FFMPEG_DIR: fakeDir,
+//     JAVSCRIBE_FFMPEG: "" })，清掉可能由 ffmpegEnv() 带进来的 JAVSCRIBE_FFMPEG 以免同目录优先；
+//     extraEnv 在 launchApp 内 spread 最后，覆盖 ffmpegEnv() 与 PATH 兜底；
 //   - main 以 execFile(ff, probeArgs(file), { timeout: 15000 }) 调用，最后一个 argv 是被探测
 //     文件路径；stderr 忽略、只解析 stdout（parseProbeOutput：JSON streams[].codec_name 须在
 //     SUBTITLE_CODECS 内、language 取 tags.language）；非零退出 → err → 结果 []（fail-open）；
@@ -102,7 +103,7 @@ const test = baseTest.extend<{ app: ElectronApp }>({
   app: async ({ userData }, use) => {
     const dir = makeFakeFfprobe();
     fakeFfprobeDir = dir;
-    const app = await launchApp(userData, { JAVSCRIBE_FFMPEG_DIR: dir });
+    const app = await launchApp(userData, { JAVSCRIBE_FFMPEG_DIR: dir, JAVSCRIBE_FFMPEG: "" });
     await use(app);
     await app.close().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
