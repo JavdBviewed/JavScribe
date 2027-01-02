@@ -7488,8 +7488,56 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     ]);
     const PERF_ADVANCED = new Set(["transcribe.language"]);
 
-    const cfgSections = (list: ConfigItem[]): string => {
-      if (!list.length) return '<div class="muted small">当前本地核心没有这些设置项。</div>';
+    // 翻译风格与术语表：主表单只留摘要行，4 个字段收进 #modal；原控件保留为隐藏行，
+    // 继续走 bindCfgPane 的取值与脏检测，不改既有保存流程。
+    const translateEditSet = new Set([
+      "translate.style", "translate.glossary", "translate.term_male", "translate.term_female",
+    ]);
+    const translateSummaryText = (style: string, glossary: string, male: string, female: string): string => {
+      const st = style.trim();
+      const stylePart = st ? `风格：${st.length > 16 ? st.slice(0, 16) + "…" : st}` : "风格未设置";
+      const terms = glossary.split(/\r?\n/).map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#")).length;
+      const setParts: string[] = [];
+      if (male.trim()) setParts.push("男");
+      if (female.trim()) setParts.push("女");
+      const defPart = setParts.length ? `默认译词已设置（${setParts.join("、")}）` : "默认译词未设置";
+      return `${stylePart} · 术语 ${terms} 条 · ${defPart}`;
+    };
+    const subValue = (path: string): string => {
+      const it = subItems.find((x) => x.path === path);
+      return it && it.value != null ? String(it.value) : "";
+    };
+    // 隐藏行沿用原控件 id / data-base；术语表与风格需保留换行，用 textarea 承载
+    const translateHiddenField = (it: ConfigItem): string => {
+      if (it.path !== "translate.style" && it.path !== "translate.glossary") return configFieldHtml(it);
+      const id = "cfg-" + it.path.replace(/\./g, "-");
+      const val = it.value == null ? "" : String(it.value);
+      return `<div class="cfg-row" data-path="${esc(it.path)}" data-base="${esc(JSON.stringify(val))}">
+        <textarea id="${id}" spellcheck="false" autocomplete="off">${esc(val)}</textarea></div>`;
+    };
+    const translateHiddenHtml = `<div class="cc-cfg-hidden" hidden>${
+      subItems.filter((it) => translateEditSet.has(it.path)).map(translateHiddenField).join("")
+    }</div>`;
+    const translateSummaryHtml = `<div class="cfg-row cc-translate-row">
+        <span class="cfg-lab">翻译风格与日→中术语表${helpIcon("中文翻译风格、日→中术语表与中文默认男/女部位译词统一在这里编辑；保存后对新提交的任务生效。")}</span>
+        <div class="cc-translate-line">
+          <span class="cc-translate-summary" id="cc-translate-summary">${
+            esc(translateSummaryText(
+              subValue("translate.style"), subValue("translate.glossary"),
+              subValue("translate.term_male"), subValue("translate.term_female"),
+            ))
+          }</span>
+          <button type="button" class="btn" id="cc-translate-edit">编辑</button>
+        </div>
+      </div>`;
+    const translateExtraByGroup: Record<string, string> = {
+      translate: translateSummaryHtml + translateHiddenHtml,
+    };
+    const subDisplayItems = subItems.filter((it) => !translateEditSet.has(it.path));
+
+    const cfgSections = (list: ConfigItem[], extraByGroup?: Record<string, string>): string => {
+      if (!list.length && !extraByGroup) return '<div class="muted small">当前本地核心没有这些设置项。</div>';
       const groups = new Map<string, ConfigItem[]>();
       for (const it of list) {
         const g = it.path.split(".")[0];
@@ -7501,13 +7549,22 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       for (const [g, its] of groups) {
         h += `<section class="cfg-sec" data-sec="${esc(g)}">
           <h4 class="cfg-sec-title">${esc(GROUP_ZH[g] || g)}${GROUP_DESC[g] ? `<span class="cfg-sec-desc">${esc(GROUP_DESC[g])}</span>` : ""}</h4>
-          <div class="cfg-sec-body">${its.map(configFieldHtml).join("")}</div>
+          <div class="cfg-sec-body">${its.map(configFieldHtml).join("")}${extraByGroup?.[g] || ""}</div>
+        </section>`;
+      }
+      // 旧版核心缺该分组时额外内容也要落在 pane 内，编辑入口与隐藏控件才找得到
+      for (const [g, extra] of Object.entries(extraByGroup || {})) {
+        if (groups.has(g)) continue;
+        h += `<section class="cfg-sec" data-sec="${esc(g)}">
+          <h4 class="cfg-sec-title">${esc(GROUP_ZH[g] || g)}</h4>
+          <div class="cfg-sec-body">${extra}</div>
         </section>`;
       }
       return h;
     };
     const cfgPane = (
       key: string, list: ConfigItem[], advanced?: Set<string>, advancedNote?: string,
+      extraByGroup?: Record<string, string>,
     ): string => {
       const mainList = advanced ? list.filter((it) => !advanced.has(it.path)) : list;
       const advList = advanced ? list.filter((it) => advanced.has(it.path)) : [];
@@ -7519,7 +7576,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         : "";
       return `
       <div data-cfg-pane="${key}">
-        ${cfgSections(mainList)}
+        ${cfgSections(mainList, extraByGroup)}
         ${advHtml}
         <div class="cfg-foot">
           <span class="cfg-foot-note">保存后对新提交的任务生效</span>
@@ -7712,7 +7769,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     let html = `<div class="cc-subtabs" role="tablist">${tabs.map(([k, label]) =>
       `<button type="button" class="cfg-tab${k === "model" ? " on" : ""}" role="tab" data-cctab="${k}" aria-selected="${k === "model" ? "true" : "false"}">${esc(label)}</button>`).join("")}</div>`;
     html += `<div class="cc-pane" data-pane="model">${modelHtml}</div>`;
-    html += `<div class="cc-pane" data-pane="subtitle" hidden>${cfgPane("subtitle", subItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹")}</div>`;
+    html += `<div class="cc-pane" data-pane="subtitle" hidden>${
+      cfgPane("subtitle", subDisplayItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹", translateExtraByGroup)
+    }</div>`;
     html += `<div class="cc-pane" data-pane="files" hidden>${filesHtml}</div>`;
     html += `<div class="cc-pane" data-pane="perf" hidden>${perfHtml}</div>`;
     html += `<div class="cc-pane" data-pane="storage" hidden>${cfgPane("storage", storageItems)}</div>`;
@@ -7744,12 +7803,12 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       const root = body.querySelector<HTMLElement>(`[data-cfg-pane="${key}"]`);
       if (!root || !list.length) return;
       const rows = Array.from(root.querySelectorAll<HTMLElement>(".cfg-row"));
-      const ctlVal = (ctl: HTMLInputElement | HTMLSelectElement): string =>
+      const ctlVal = (ctl: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): string =>
         ctl instanceof HTMLInputElement && ctl.type === "checkbox" ? JSON.stringify(ctl.checked) : JSON.stringify(ctl.value);
       const dirty = (): void => {
         let n = 0;
         for (const row of rows) {
-          const ctl = row.querySelector<HTMLInputElement | HTMLSelectElement>("input, select");
+          const ctl = row.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea");
           if (!ctl) continue;
           const changed = ctlVal(ctl) !== (row.dataset.base ?? "");
           row.classList.toggle("dirty", changed);
@@ -7761,7 +7820,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         if (btn) btn.hidden = n === 0;
       };
       for (const row of rows) {
-        for (const ctl of Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"))) {
+        for (const ctl of Array.from(row.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea"))) {
           ctl.addEventListener("input", dirty);
           ctl.addEventListener("change", dirty);
         }
@@ -7807,6 +7866,97 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     bindCfgPane("subtitle", subItems);
     bindCfgPane("perf", perfItems);
     bindCfgPane("storage", storageItems);
+
+    // ---------- 翻译风格与术语表：摘要行 + 编辑弹窗 ----------
+    const translateCtl = (path: string): HTMLInputElement | HTMLTextAreaElement | null =>
+      document.getElementById("cfg-" + path.replace(/\./g, "-")) as HTMLInputElement | HTMLTextAreaElement | null;
+    const translateCur = (): { style: string; glossary: string; male: string; female: string } => ({
+      style: translateCtl("translate.style")?.value ?? "",
+      glossary: translateCtl("translate.glossary")?.value ?? "",
+      male: translateCtl("translate.term_male")?.value ?? "",
+      female: translateCtl("translate.term_female")?.value ?? "",
+    });
+    const refreshTranslateSummary = (): void => {
+      const el = document.getElementById("cc-translate-summary");
+      if (!el) return;
+      const v = translateCur();
+      el.textContent = translateSummaryText(v.style, v.glossary, v.male, v.female);
+    };
+    // 弹窗保存后写回隐藏控件并同步基线：既有保存条 / 脏计数继续按原逻辑计算
+    const commitTranslateHidden = (path: string, value: string): void => {
+      const ctl = translateCtl(path);
+      if (!ctl) return;
+      ctl.value = value;
+      const row = ctl.closest<HTMLElement>(".cfg-row");
+      if (row) row.dataset.base = JSON.stringify(value);
+      ctl.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const openTranslateModal = (): void => {
+      const cur = translateCur();
+      showModal("翻译风格与日→中术语表");
+      $("modal-body").innerHTML = `
+        <div class="translate-form">
+          <div class="cfg-row">
+            <span class="cfg-lab">中文翻译风格</span>
+            <textarea id="translate-modal-style" rows="3" maxlength="600" placeholder="如：口语化、保留语气；留空使用默认风格" spellcheck="false">${esc(cur.style)}</textarea>
+          </div>
+          <div class="cfg-row">
+            <span class="cfg-lab">日→中术语表（每行 日文-中文）</span>
+            <textarea id="translate-modal-glossary" rows="7" maxlength="4000" placeholder="每行一条：日文-中文；同一行可用「词1/词2-中文」合并" spellcheck="false">${esc(cur.glossary)}</textarea>
+          </div>
+          <div class="cfg-row">
+            <span class="cfg-lab">中文默认男部位译词</span>
+            <input id="translate-modal-term-male" type="text" maxlength="512" value="${esc(cur.male)}" placeholder="留空由模型自译" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="cfg-row">
+            <span class="cfg-lab">中文默认女部位译词</span>
+            <input id="translate-modal-term-female" type="text" maxlength="512" value="${esc(cur.female)}" placeholder="留空由模型自译" spellcheck="false" autocomplete="off">
+          </div>
+        </div>
+        <div class="cfg-foot">
+          <span class="cfg-foot-note">保存后对新提交的任务生效</span>
+          <span class="cfg-foot-actions">
+            <button type="button" id="translate-cancel" class="btn">取消</button>
+            <button type="button" id="translate-save" class="btn btn-primary">保存</button>
+          </span>
+        </div>`;
+      const saveBtn = $("translate-save") as HTMLButtonElement;
+      ($("translate-cancel") as HTMLButtonElement).onclick = () => hideModal();
+      saveBtn.onclick = async () => {
+        const next = {
+          style: (document.getElementById("translate-modal-style") as HTMLTextAreaElement).value.trim(),
+          glossary: (document.getElementById("translate-modal-glossary") as HTMLTextAreaElement).value.trim(),
+          male: (document.getElementById("translate-modal-term-male") as HTMLInputElement).value.trim(),
+          female: (document.getElementById("translate-modal-term-female") as HTMLInputElement).value.trim(),
+        };
+        if (next.style.length > 600) { toast("中文翻译风格最多 600 字", "err"); return; }
+        if (next.glossary.length > 4000) { toast("术语表最多 4000 字", "err"); return; }
+        if (next.male.length > 512 || next.female.length > 512) { toast("默认译词最多 512 字", "err"); return; }
+        if (!engineName) { toast("本地核心未启动", "err"); return; }
+        saveBtn.disabled = true;
+        try {
+          await t.putConfig(engineName, {
+            "translate.style": next.style,
+            "translate.glossary": next.glossary,
+            "translate.term_male": next.male,
+            "translate.term_female": next.female,
+          });
+          commitTranslateHidden("translate.style", next.style);
+          commitTranslateHidden("translate.glossary", next.glossary);
+          commitTranslateHidden("translate.term_male", next.male);
+          commitTranslateHidden("translate.term_female", next.female);
+          refreshTranslateSummary();
+          toast("设置已保存（对新提交的任务生效）", "ok");
+          hideModal();
+        } catch (e) {
+          toast((e as Error).message, "err");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      };
+    };
+    const translateEditBtn = document.getElementById("cc-translate-edit") as HTMLButtonElement | null;
+    if (translateEditBtn) translateEditBtn.onclick = openTranslateModal;
 
     // ---------- 模型页交互 ----------
     const openProviderModal = (p: ProviderInfo | null): void => {
