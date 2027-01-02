@@ -5,7 +5,7 @@
 ## 最新版下载
 
 <!-- release-latest:client -->
-🖥️ **JavScribe Client**（桌面客户端）v0.4.0：[Windows 安装包](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-win-x64-setup.exe) · [Windows 便携版](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-win-x64-portable.exe) · [Linux AppImage](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client-0.4.0-linux-x64.AppImage) · [Linux deb](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.0/jav-scribe-client_0.4.0_amd64.deb) · [全部资产](https://github.com/JavdBviewed/JavScribe/releases/tag/client-v0.4.0)
+🖥️ **JavScribe Client**（桌面客户端）v0.4.1：[Windows 安装包](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.1/jav-scribe-client-0.4.1-win-x64-setup.exe) · [Windows 便携版](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.1/jav-scribe-client-0.4.1-win-x64-portable.exe) · [Linux AppImage](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.1/jav-scribe-client-0.4.1-linux-x64.AppImage) · [Linux deb](https://github.com/JavdBviewed/JavScribe/releases/download/client-v0.4.1/jav-scribe-client_0.4.1_amd64.deb) · [全部资产](https://github.com/JavdBviewed/JavScribe/releases/tag/client-v0.4.1)
 
 ## 形态
 
