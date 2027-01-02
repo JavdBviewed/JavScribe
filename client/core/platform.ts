@@ -61,7 +61,7 @@ export interface PlatformAdapter {
   /** 是否具备写回源目录的能力（web: 有 dirHandle；desktop: 有 videoPath） */
   canWriteBack(info: WriteBackInfo): boolean;
   /**
-   * 把 srt 写回影片同目录（<stem>.zh.srt）。
+   * 把 srt 写回影片同目录（<stem>.<输出语言>.srt；默认 .zh.srt，仅日文 .ja.srt）。
    * 返回 false = 失败，由调用方回退自动下载；抛错时 err.name/err.message 用于文案。
    */
   writeSrt(info: WriteBackInfo, srtName: string, data: ArrayBuffer): Promise<boolean>;

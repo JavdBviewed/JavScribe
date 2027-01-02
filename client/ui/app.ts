@@ -3,14 +3,14 @@
 // 网络请求全部走 transport 接口（web 形态实现见 transport-web）。
 
 import type { Transport } from "../core/transport";
-import { LOCAL_SUB_PATTERNS, SRT_SUFFIX, VIDEO_EXTS } from "../core/constants";
+import { LOCAL_SUB_PATTERNS, VIDEO_EXTS } from "../core/constants";
 import type { BatchRecord, BulkResult, ClientConfig, ConfigItem, Engine, EngineMetrics, JobRow, JobSummary, MetricsResponse, ProviderInfo, ProvidersPayload, ReadinessPayload, RolesConfig, ScanItem, ScanResult, ScanTaskSnapshot, ServeRelease, StorageUsage, UpdateInfo, UploadStatus } from "../core/types";
 import type { AudioCacheHit, JavDesktop, LocalServeState, UpdateSettings, UpdateState, WatchCandidate, WatchState } from "../core/desktop-bridge";
 import type { FolderFile, FolderVideo, PlatformAdapter, WriteBackInfo } from "../core/platform";
 import type { JavExtractAPI } from "../core/extract-types";
 import { canStartInFlight, CLIENT_CFG_DEFAULTS, countInFlightRows, ExtractAbortError, freeVramGb, isVramExcluded, normalizeClientConfig, pickAutoEngine } from "../core/concurrency";
 import { folderIsVideo, folderVideoMeta, type FolderScanRules } from "../core/folder-scan";
-import { pickWriteBackRows } from "../core/writeback";
+import { numberedSrtName, outputSuffix, pickWriteBackRows, writeBackAction, writeBackName } from "../core/writeback";
 import { diskKeyOf } from "../core/disk-key";
 import { folderGroupLabel, groupByDisk, multiGroupLabel } from "../core/disk-split";
 import { buildDoneJobIndex, matchScanItem, type ReconcilableRow } from "../core/scan-reconcile";
@@ -79,6 +79,7 @@ interface AppState {
   writeBackJobs: Map<string, WriteBackInfo>; // jobKey(engine|job_id) -> { engine, videoName, dirHandle|null }
   watchWriteBack: Set<string>;          // 本地源派发任务完成后强制写回（不受 autoSave 门控；desktop：watch/扫描/选择文件夹/单文件/换服务重跑）
   _fsFileDir: FileSystemDirectoryHandle | null; // 当前单文件所选目录句柄（File System Access API，用于写回源目录）
+  _errExpanded: Set<string>;            // 失败行展开全文的任务 key（内存态，刷新重置）
 }
 
 function localEngineName(): string {
@@ -141,6 +142,7 @@ const state: AppState = {
   writeBackJobs: new Map(),
   watchWriteBack: new Set(),
   _fsFileDir: null,
+  _errExpanded: new Set(),
 };
 
 // e2e 的 waitForEngineKey 通过 page.waitForFunction 按名读 state：
@@ -477,7 +479,8 @@ function mbText(mb: number | null | undefined): string {
   return fmtSize(mb * 1048576);
 }
 
-// 下载/写回统一命名：<源视频名>.zh.srt（与服务端落盘、写回源目录一致）
+// 下载/写回统一命名：<源视频名>.<输出语言>.srt（跟随任务 DTO 的 lang_tag / output_mode；
+// 默认 zh、仅日文 ja；旧核心缺字段回落 .zh.srt，与服务端落盘、写回源目录一致）
 // 优先用 label（上传时 X-Source-Name 的原始视频名；扫描任务 label 为「文件夹扫描 · N 项」，退回 file 路径）。
 // 兜底链里任何一环若是 40 位内容寻址 hash（音轨 opus 的 sha1 文件名，非可读名）则弃用，
 // 最终退回任务 id（与服务端 _result_disposition 的同款守卫，杜绝 hash 名泄漏到下载文件名）。
@@ -501,14 +504,18 @@ function srtNameFor(j: JobRow): string {
   // ① 本地任务（扫描/监听/本地直传）：file 即真实影片路径 → 最可信
   // ② 远端任务：label = 上传时的原始视频名（X-Source-Name；须带视频扩展名，"remote" 等占位值不可用）
   // ③ file 的任意可读名 → 任务 id（与服务端 _result_disposition 同款守卫）
-  const fileStem = cleanStem(j.file);
-  const stem =
-    (fileStem && VIDEO_EXT_RE.test(j.file || "") ? fileStem : "") ||
-    (j.label && !j.label.startsWith("文件夹扫描") && VIDEO_EXT_RE.test(j.label)
-      ? cleanStem(j.label) : "") ||
-    fileStem ||
-    (j.job_id ? String(j.job_id) : "subtitle");
-  return stem + SRT_SUFFIX;
+  const file = String(j.file || "");
+  const label = String(j.label || "");
+  const fileStem = cleanStem(file);
+  const fileUsable = !!fileStem && VIDEO_EXT_RE.test(file);
+  const labelUsable = !!label && !label.startsWith("文件夹扫描") && VIDEO_EXT_RE.test(label);
+  const base =
+    (fileUsable ? file : "") ||
+    (labelUsable ? label : "") ||
+    (fileStem ? file : "");
+  // 命名跟随任务实际输出（ja_only→.ja.srt / 自定义 lang_tag；旧核心缺省回落 .zh.srt）
+  if (base) return writeBackName(base, j);
+  return (j.job_id ? String(j.job_id) : "subtitle") + outputSuffix(j);
 }
 
 function jav(): JavExtractAPI | undefined {
@@ -692,22 +699,26 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     else autoDownloadSrt(r, info.videoName);
   }
 
-  function srtOutName(videoName: string): string {
-    let stem = videoName.replace(/\.[^.]+$/, "");
-    if (/\.srt$/i.test(videoName)) {
-      stem = stem.replace(/\.(ja|jpn|jp|zh|chs|cht|en|bilingual)$/i, "");
-    }
-    return stem + SRT_SUFFIX;
-  }
-
   async function doWriteBack(r: JobRow, info: WriteBackInfo) {
-    const srtName = srtOutName(info.videoName);
+    const baseName = writeBackName(info.videoName, r);
+    let srtName = baseName;
     try {
-      // 幂等预检（10-13-javscribe-client-writeback-guard）：目标 srt 已存在（重复触发 / 用户已
-      // 手动放到影片旁）→ 跳过不覆盖；登记已由 maybeWriteBack 消费（跳过并清理登记）
-      if (await platform.srtExists(info, srtName)) {
+      // 冲突处理（与核心 finalize 同口径）：按任务 conflict 执行跳过/覆盖/另存；
+      // 目标是导入的 .srt 源文件本身时永不覆盖（强制另存）。旧核心无字段 → 存在即跳过。
+      const exists = await platform.srtExists(info, baseName);
+      const action = writeBackAction(info.videoName, baseName, exists, r);
+      if (action === "skip") {
         toast(`「${info.videoName}」字幕已存在（${srtName}），跳过写回`, "");
         return;
+      }
+      if (action === "rename") {
+        let found = "";
+        for (let n = 2; n <= 100; n++) {
+          const cand = numberedSrtName(baseName, n);
+          if (!(await platform.srtExists(info, cand))) { found = cand; break; }
+        }
+        if (!found) throw new Error("同名文件过多，无法另存");
+        srtName = found;
       }
       let data: ArrayBuffer | null = null;
       for (let i = 0; i < 5 && !data; i++) {
@@ -726,7 +737,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   }
 
   function autoDownloadSrt(r: JobRow, videoName: string) {
-    const srtName = srtOutName(videoName);
+    const srtName = writeBackName(videoName, r);
     try {
       platform.downloadSrt(t.getResultUrl(r.engine, r.job_id!), srtName);
       toast(`已自动下载 ${srtName}（此方式无法直接写回源目录，请放到影片同目录）`, "");
@@ -1803,11 +1814,15 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     // 本地任务 label 与 file 同值、或「文件夹扫描 · N 项」批量占位 → 主名仍用 file。
     const labelMain = jobLabelMain(j);
     const primary = jobPrimaryName(j);
+    // 失败行显示错误摘要（完整 message；单行截断 + title 悬浮，点「展开失败原因」看全文）
+    const errMsg = j.status === "error" ? String(j.message || "").trim() : "";
+    const errOpen = !!errMsg && state._errExpanded.has(key);
     // 跳过行优先显示 message（含已存在字幕的完整路径）；ghost 行恒显 message（状态说明）
     // 0.2.57：中断行恒显中断原因（链路为何断开，供用户判断重跑/清除）
     const sub = isGhost ? (j.message || "")
       : j.status === INTERRUPTED && j.message ? j.message
       : j.status === "skipped" && j.message ? j.message
+      : errMsg ? errMsg
       : (!labelMain && j.message) ? j.message : "";
     // 0.2.51 派发账本行：服务端记录已不可寻址（200 窗挤出 / serve 重启丢失）→
     // serve 侧操作（重试/取消/挂起/恢复/下载/预览）一律不给，避免对不存在的任务发请求
@@ -1897,10 +1912,13 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       ? `<button type="button" class="dl-btn ghost-cancel" data-gkey="${esc(key)}" title="丢弃该登记：放弃此文件的字幕生成">&#10006; 取消</button>`
       : "";
     // core：变化时整行重写（状态/文件/操作按钮，低频）；pct/eta/pos/elapsed 单独打补丁（高频）
-    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt, statusLabel].join("\u0001");
+    const errToggle = errMsg
+      ? `<button type="button" class="err-toggle" data-key="${esc(key)}" aria-expanded="${errOpen ? "true" : "false"}" title="${errOpen ? "收起失败原因" : "展开完整失败原因"}">${errOpen ? "收起失败原因" : "展开失败原因"}</button>`
+      : "";
+    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, errOpen, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt, statusLabel].join("\u0001");
     const html = `
       <label class="job-chk-box"><input type="checkbox" class="job-chk" data-key="${esc(key)}"${sel ? " checked" : ""}${pendNoJob || isGhost ? " disabled" : ""} aria-label="勾选任务（批量操作）"></label>
-      <div class="job-name"><div class="fn">${esc(primary)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
+      <div class="job-name"><div class="fn">${esc(primary)}</div>${sub ? `<div class="sub${errMsg ? " sub-err" : ""}${errOpen ? " open" : ""}" title="${esc(sub)}"${errMsg ? ` data-key="${esc(key)}"` : ""}>${esc(sub)}</div>` : ""}${errToggle}</div>
       <div><span class="pill p-${esc(st)}"><i></i>${esc(statusLabel)}</span>${srcTag}${wb}${ss}${offTag}</div>
       <div class="prog"><div class="bar${isRun ? " live" : ""}"><div style="width:${pct}%"></div></div><span class="pct mono">${pct}%</span><span class="eta"></span></div>
       <div class="job-cell mono cell-pos" title="${esc(pos)}">${esc(pos)}</div>
@@ -2883,6 +2901,17 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   };
 
   jobList.onclick = async (ev) => {
+    // 失败行：展开/收起完整失败原因（点击摘要或按钮，不改筛选/勾选/操作列）
+    const et = (ev.target as HTMLElement).closest<HTMLElement>(".err-toggle, .sub-err");
+    if (et) {
+      const key = et.dataset.key || (et.closest(".job-row") as HTMLElement | null)?.dataset.jkey || "";
+      if (key) {
+        if (state._errExpanded.has(key)) state._errExpanded.delete(key);
+        else state._errExpanded.add(key);
+        renderJobs(state._jobs);
+      }
+      return;
+    }
     // 主任务（batch）行：展开/收起（默认展开；内存态，刷新重置）
     const bc = (ev.target as HTMLElement).closest<HTMLElement>(".batch-caret");
     if (bc && bc.dataset.bid) {
@@ -6638,10 +6667,13 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       return false;
     }
     const row = m.row;
-    const srtName = item.name.replace(/\.[^.]+$/, "") + SRT_SUFFIX;
+    const baseName = writeBackName(item.name, row);
+    let srtName = baseName;
     const info: WriteBackInfo = { engine: row.engine, videoName: item.name, dirHandle: null, videoPath: item.path };
     try {
-      if (await platform.srtExists(info, srtName)) {
+      const exists = await platform.srtExists(info, baseName);
+      const action = writeBackAction(item.name, baseName, exists, row);
+      if (action === "skip") {
         item.has_subtitle = true;
         item.subtitle_status = "external";
         item.subtitle = srtName;
@@ -6649,6 +6681,15 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         item.reconciled_engine = null;
         toast(`「${item.name}」字幕已存在（${srtName}），视同已有字幕`, "");
         return true;
+      }
+      if (action === "rename") {
+        let found = "";
+        for (let n = 2; n <= 100; n++) {
+          const cand = numberedSrtName(baseName, n);
+          if (!(await platform.srtExists(info, cand))) { found = cand; break; }
+        }
+        if (!found) throw new Error("同名文件过多，无法另存");
+        srtName = found;
       }
       let data: ArrayBuffer | null = null;
       for (let i = 0; i < 5 && !data; i++) {

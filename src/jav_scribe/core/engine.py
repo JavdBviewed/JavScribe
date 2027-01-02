@@ -66,6 +66,9 @@ def job_from_dict(d: dict) -> "Job | None":
                     started=f.get("started"),
                     finished=f.get("finished"),
                     oom=bool(f.get("oom", False)),
+                    lang_tag=str(f.get("lang_tag", "") or ""),
+                    output_mode=str(f.get("output_mode", "") or ""),
+                    conflict=str(f.get("conflict", "") or ""),
                 )
             )
         if not files or "id" not in d:
@@ -736,9 +739,14 @@ class Engine:
     # ------------------------------------------------------------------
     def _output_lang_tag(self) -> str:
         sub = self.cfg.get("subtitle", {})
-        if str(sub.get("output_mode") or "zh").strip().lower() == "ja_only":
+        if self._output_mode() == "ja_only":
             return "ja"
         return str(sub.get("lang_tag") or DEFAULT_LANG_TAG) or DEFAULT_LANG_TAG
+
+    def _output_mode(self) -> str:
+        """字幕输出模式：zh / ja_only / bilingual（非法值回落 zh，与 pipeline 同口径）。"""
+        mode = str(self.cfg.get("subtitle", {}).get("output_mode") or "zh").strip().lower()
+        return mode if mode in ("zh", "ja_only", "bilingual") else "zh"
 
     def _get_moss_cache(self):
         with self._moss_cache_lock:
@@ -768,6 +776,14 @@ class Engine:
         sub_cfg = self.cfg.get("subtitle", {})
         lang = self._output_lang_tag()
         mode = str(sub_cfg.get("skip_embedded", "target") or "target").lower()
+        out_mode = self._output_mode()
+        conflict = conflict_policy(sub_cfg)
+        # 输出约定先写到每个任务上：预检跳过 / 失败的任务行也能让客户端按同一口径
+        # 命名与判断冲突（正常完成时 _finalize_task 再按实际结果刷新）。
+        for task in job.files:
+            task.lang_tag = lang
+            task.output_mode = out_mode
+            task.conflict = conflict
         ready = self._precheck_job(job, lang, sub_cfg, mode)
         ready_ids = {id(t) for t in ready}
         for idx, task in enumerate(job.files):
@@ -828,7 +844,9 @@ class Engine:
             if dur:
                 task.duration_s = float(dur)
             task.output_files = [Path(result["out_path"])]
-            self._finalize_task(task, str(result.get("lang_tag") or self._output_lang_tag()), job)
+            task.lang_tag = str(result.get("lang_tag") or self._output_lang_tag())
+            task.output_mode = str(result.get("mode") or task.output_mode or self._output_mode())
+            self._finalize_task(task, task.lang_tag, job)
             task.status = TaskStatus.DONE
             task.message = "完成"
             task.progress = 1.0
@@ -859,6 +877,8 @@ class Engine:
         task.phase = TaskPhase.FINALIZING
         written = [p for p in task.output_files]
         sub_cfg = self.cfg.get("subtitle", {})
+        task.lang_tag = lang
+        task.conflict = conflict_policy(sub_cfg)
         meta = self._marker_meta(task, job) if sub_cfg.get("marker", True) else None
         res = finalize_one(
             task.source, written, sub_cfg, log=self.log, marker_meta=meta,

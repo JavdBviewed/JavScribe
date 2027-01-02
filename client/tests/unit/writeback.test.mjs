@@ -20,7 +20,11 @@ try {
   await build({ entryPoints: [tsSrc], bundle: true, format: "cjs", outfile: out, logLevel: "silent" });
   const mod = await import(`file://${out}`);
   const ex = mod.default ?? mod;
-  const { jobKey, pickWriteBackRows } = ex;
+  const {
+    jobKey, pickWriteBackRows,
+    outputLangTag, outputSuffix, writeBackName, conflictPolicyOf,
+    isSourceSrtTarget, writeBackAction, numberedSrtName,
+  } = ex;
 
   // ---------- jobKey ----------
   assert.equal(jobKey("127", "j1"), "127|j1");
@@ -105,6 +109,66 @@ try {
     assert.equal(pickWriteBackRows([doneRow], gate({ registered, forced })).length, 0, "登记消费后下轮不再触发");
   }
   console.log("ok 6 - 幂等：登记消费后不重复触发");
+
+  // ---------- 输出语言标签 / 后缀（P1-3：跟随核心 Task DTO） ----------
+  {
+    // 新核心回报 lang_tag：ja_only 直接是 ja
+    assert.equal(outputLangTag({ lang_tag: "ja", output_mode: "ja_only" }), "ja");
+    assert.equal(outputLangTag({ lang_tag: "chs", output_mode: "bilingual" }), "chs");
+    // 只有 output_mode 时 ja_only 兜底 ja，其余 zh
+    assert.equal(outputLangTag({ output_mode: "ja_only" }), "ja");
+    assert.equal(outputLangTag({ output_mode: "bilingual" }), "zh");
+    // 旧核心无字段 → zh（保持旧行为）
+    assert.equal(outputLangTag({}), "zh");
+    // 非法标签不可用于文件名
+    assert.equal(outputLangTag({ lang_tag: "../evil" }), "zh");
+    assert.equal(outputLangTag({ lang_tag: "none" }), "none");
+    assert.equal(outputSuffix({ lang_tag: "ja", output_mode: "ja_only" }), ".ja.srt");
+    assert.equal(outputSuffix({}), ".zh.srt");
+    assert.equal(outputSuffix({ lang_tag: "none" }), ".srt");
+  }
+  console.log("ok 7 - outputLangTag / outputSuffix");
+
+  // ---------- 写回命名 ----------
+  {
+    assert.equal(writeBackName("video-a.mp4", { lang_tag: "zh", output_mode: "zh" }), "video-a.zh.srt");
+    assert.equal(writeBackName("video-a.mp4", { lang_tag: "ja", output_mode: "ja_only" }), "video-a.ja.srt");
+    assert.equal(writeBackName("video-a.mp4", { lang_tag: "zh", output_mode: "bilingual" }), "video-a.zh.srt");
+    assert.equal(writeBackName("video-a.mp4", { lang_tag: "chs", output_mode: "bilingual" }), "video-a.chs.srt");
+    assert.equal(writeBackName("/media/jav/video-a.mkv", { output_mode: "ja_only" }), "video-a.ja.srt");
+    // 旧核心（无字段）→ 旧名
+    assert.equal(writeBackName("video-a.mp4", {}), "video-a.zh.srt");
+    // 导入的 .srt 源：去自身语言标签再拼输出语言（不叠两层）
+    assert.equal(writeBackName("foo.ja.srt", { lang_tag: "zh", output_mode: "zh" }), "foo.zh.srt");
+    assert.equal(writeBackName("foo.zh.srt", { lang_tag: "ja", output_mode: "ja_only" }), "foo.ja.srt");
+    assert.equal(writeBackName("foo.chs.srt", { lang_tag: "chs", output_mode: "bilingual" }), "foo.chs.srt");
+  }
+  console.log("ok 8 - writeBackName（zh / ja_only / bilingual / 自定义标签 / .srt 源）");
+
+  // ---------- 冲突策略（核心 auto 已解析成 skip/overwrite/rename） ----------
+  {
+    assert.equal(conflictPolicyOf({ conflict: "skip" }), "skip");
+    assert.equal(conflictPolicyOf({ conflict: "overwrite" }), "overwrite");
+    assert.equal(conflictPolicyOf({ conflict: "rename" }), "rename");
+    assert.equal(conflictPolicyOf({}), "skip", "旧核心缺省 → 存在即跳过");
+    assert.equal(conflictPolicyOf({ conflict: "auto" }), "skip", "未解析的 auto → 旧行为");
+    assert.equal(conflictPolicyOf({ conflict: "bogus" }), "skip");
+
+    // 目标不存在：一律写入
+    assert.equal(writeBackAction("v.mp4", "v.zh.srt", false, { conflict: "skip" }), "write");
+    // 目标已存在：按策略
+    assert.equal(writeBackAction("v.mp4", "v.zh.srt", true, { conflict: "skip" }), "skip");
+    assert.equal(writeBackAction("v.mp4", "v.zh.srt", true, { conflict: "overwrite" }), "write");
+    assert.equal(writeBackAction("v.mp4", "v.zh.srt", true, { conflict: "rename" }), "rename");
+    // 目标是导入的 .srt 源文件本身：覆盖策略也必须另存
+    assert.equal(writeBackAction("foo.ja.srt", "foo.ja.srt", true, { conflict: "overwrite" }), "rename");
+    assert.equal(isSourceSrtTarget("foo.ja.srt", "foo.ja.srt"), true);
+    assert.equal(isSourceSrtTarget("foo.ja.srt", "foo.zh.srt"), false);
+    // 另存名（与核心 unique_target 同款）
+    assert.equal(numberedSrtName("video-a.ja.srt", 2), "video-a.ja (2).srt");
+    assert.equal(numberedSrtName("video-a.zh (2).srt", 3), "video-a.zh (2) (3).srt");
+  }
+  console.log("ok 9 - conflictPolicyOf / writeBackAction / numberedSrtName（含 .srt 源保护）");
 
   console.log("writeback: all ok");
 } finally {

@@ -57,6 +57,12 @@ class Task:
     started: float | None = None
     finished: float | None = None
     oom: bool = False  # 转译失败时命中 CUDA OOM 签名（serve 0.2.12：可读提示/自动重试依据）
+    # 输出约定（供客户端写回/下载按同口径命名与处理冲突）：
+    # lang_tag = 实际落盘语言标签（ja_only→ja，其余 subtitle.lang_tag）；
+    # output_mode = zh / ja_only / bilingual；conflict = 实际生效策略（auto 已解析）
+    lang_tag: str = ""
+    output_mode: str = ""
+    conflict: str = ""
 
     @property
     def source(self) -> Path:
@@ -81,6 +87,9 @@ class Task:
             "started": self.started,
             "finished": self.finished,
             "oom": self.oom,
+            "lang_tag": self.lang_tag,
+            "output_mode": self.output_mode,
+            "conflict": self.conflict,
         }
 
 
