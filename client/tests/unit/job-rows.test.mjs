@@ -80,7 +80,8 @@ try {
       id: "jb", state: "running",
       files: [
         { name: "a.mp4", status: "running", phase: "extracting", progress: 0.5, position: "00:10:00", message: "提取中" },
-        { name: "b.mp4", status: "done", phase: "finished", progress: 1, position: "", message: "完成", output_files: ["a.srt"] },
+        { name: "b.mp4", status: "done", phase: "finished", progress: 1, position: "", message: "完成", output_files: ["a.srt"],
+          lang_tag: "ja", output_mode: "ja_only", conflict: "rename" },
       ],
     };
     const rows = jobRows([{ name: "127", batch_paused: [], _details: [job] }]);
@@ -91,6 +92,10 @@ try {
     assert.equal(rows[1].file, "b.mp4");
     assert.equal(rows[1].status, "done");
     assert.deepEqual(rows[1].output_files, ["a.srt"]);
+    assert.equal(rows[1].lang_tag, "ja", "输出语言标签透传（ja_only）");
+    assert.equal(rows[1].output_mode, "ja_only");
+    assert.equal(rows[1].conflict, "rename");
+    assert.equal(rows[0].lang_tag, null, "旧核心/缺字段 → null（客户端回落 .zh.srt）");
     assert.equal(rows[0].job_id, "jb", "行携带 job_id");
   }
   console.log("ok 4 - jobRows files 分支");

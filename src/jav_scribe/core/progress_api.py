@@ -474,7 +474,18 @@ class _Handler(BaseHTTPRequestHandler):
         local jobs use the real file path.  sha1-named inbox uploads without a
         source name fall back to the job id.
         """
-        lang = str((self.engine.cfg.get("subtitle") or {}).get("lang_tag") or "zh")
+        # 用任务实际落盘的语言标签（ja_only 时是 ja），旧任务未带字段再回落引擎当前配置
+        lang = ""
+        for t in job.files:
+            if getattr(t, "lang_tag", ""):
+                lang = t.lang_tag
+                break
+        if not lang:
+            fn = getattr(self.engine, "_output_lang_tag", None)
+            if callable(fn):
+                lang = str(fn() or "zh")
+            else:
+                lang = str((self.engine.cfg.get("subtitle") or {}).get("lang_tag") or "zh")
         name: Optional[str] = None
         label = (job.label or "").strip()
         if label and not label.startswith("文件夹扫描"):

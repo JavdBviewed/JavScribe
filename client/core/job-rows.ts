@@ -123,6 +123,10 @@ export function jobRows(infos: JobSourceInfo[]): any[] {
             message: t?.message || "",
             finished: t?.finished ?? null,
             output_files: t?.output_files || [],
+            // 输出约定（核心 Task DTO；旧核心无字段 → null，客户端按旧 .zh.srt 口径兜底）
+            lang_tag: typeof t?.lang_tag === "string" ? t.lang_tag : null,
+            output_mode: typeof t?.output_mode === "string" ? t.output_mode : null,
+            conflict: typeof t?.conflict === "string" ? t.conflict : null,
           });
         }
       }

@@ -121,3 +121,27 @@ test("F6：<1MB 文件 chip 显 KB（非 0 MB）", async ({ page }) => {
   await expect(page.locator("#chip-name")).toHaveText("video-a.mp4");
   await expect(page.locator("#chip-size")).toHaveText("71 KB");
 });
+
+// 单体化复检 P1-4：失败行（主名来自视频名 label）原先 sub 为空、看不到失败原因；
+// 现在显示错误摘要 + 悬浮全文 + 展开全文，重试动作保留。
+test("P1-4：失败行显示错误摘要，可悬浮/展开全文，重试动作保留", async ({ page, request }) => {
+  const msg = "转写失败（mock）：上游接口返回 401 API Key 不正确，已重试 2 次仍失败";
+  await seedAndReload(page, { n: 1, status: "error", message: msg, label: "video-a.mp4" }, request, "p-error");
+  const row = page.locator("#job-list .job-row").first();
+  await expect(row.locator(".fn")).toHaveText("video-a.mp4");
+  const sub = row.locator(".job-name .sub-err");
+  await expect(sub).toBeVisible();
+  await expect(sub).toHaveText(msg);
+  await expect(sub).toHaveAttribute("title", msg);
+  expect(await sub.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
+  // 展开全文
+  await row.locator(".err-toggle").click();
+  await expect(row.locator(".job-name .sub")).toHaveClass(/open/);
+  await expect(row.locator(".err-toggle")).toHaveAttribute("aria-expanded", "true");
+  expect(await row.locator(".job-name .sub").evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("normal");
+  // 重试动作保留（error 行仍可直接重新入队）
+  await expect(row.locator(".retry[data-mode='error']")).toHaveCount(1);
+  // 收起
+  await row.locator(".err-toggle").click();
+  await expect(row.locator(".job-name .sub")).not.toHaveClass(/open/);
+});

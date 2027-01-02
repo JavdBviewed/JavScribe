@@ -19,6 +19,10 @@ export interface ReconcilableRow {
   local_path?: string | null;
   label?: string | null;
   file?: string | null;
+  /** 核心任务 DTO 的输出约定（写回命名/冲突用；旧行缺省） */
+  lang_tag?: string | null;
+  output_mode?: string | null;
+  conflict?: string | null;
 }
 
 /** 对账参与的最小扫描项形态 */

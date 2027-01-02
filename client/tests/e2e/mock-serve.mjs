@@ -227,7 +227,21 @@ function makeTask(path, opts = {}) {
     // seed 显式给定的阶段文案在 tick 中保持不变（用例可固定「翻译中文」等阶段）
     fixed_phase_detail: opts.phase_detail || "",
     eta_s: opts.eta_s ?? null,
+    lang_tag: opts.lang_tag ?? "",
+    output_mode: opts.output_mode ?? "",
+    conflict: opts.conflict ?? "",
   };
+}
+/** 与真实核心 Task DTO 同口径的输出约定（配置变更后新建/完成的任务带最新值） */
+function outputConvention() {
+  const mode = String(state.values["subtitle.output_mode"] ?? "zh");
+  const rawLang = String(state.values["subtitle.lang_tag"] ?? "zh");
+  const langTag = mode === "ja_only" ? "ja" : rawLang;
+  const rawConflict = String(state.values["subtitle.conflict"] ?? "auto");
+  const conflict = rawConflict === "auto"
+    ? (state.values["subtitle.skip_if_exists"] ? "skip" : "overwrite")
+    : rawConflict;
+  return { langTag, mode, conflict };
 }
 function jobOf(files, { source_kind = "remote", label = "", id, batch_id = null, batch_label = null } = {}) {
   const j = {
@@ -245,6 +259,7 @@ function jobOf(files, { source_kind = "remote", label = "", id, batch_id = null,
   return j;
 }
 function taskDone(t, outPath) {
+  const conv = outputConvention();
   t.status = "done";
   t.phase = "done";
   t.progress = 1;
@@ -253,6 +268,9 @@ function taskDone(t, outPath) {
   t.output_files = [outPath];
   t.phase_detail = "";
   t.eta_s = null;
+  t.lang_tag = conv.langTag;
+  t.output_mode = conv.mode;
+  t.conflict = conv.conflict;
 }
 function jobToDict(j, detail = false) {
   const d = {
@@ -460,7 +478,10 @@ const server = http.createServer((req, res) => {
           // 前 skipped 个 skipped、再 errors 个 error、再 pending 个 pending、其余 status
           const { n = 25, status = "done", skipped = 0, errors = 0, pending = 0, progress = 0,
                   position = "", paused = 0, batch_id = null, batch_label = null, step: jobStep = null,
-                  phase_detail = "" } = b ? JSON.parse(b) : {};
+                  phase_detail = "",
+                  message: seedMessage = null, label: seedLabel = null,
+                  lang_tag: seedLangTag = null, output_mode: seedOutputMode = null,
+                  conflict: seedConflict = null } = b ? JSON.parse(b) : {};
             const batch = ++state.seedSeq;
           for (let i = 0; i < n; i++) {
             // 0.2.50：paused 个（排队+挂起）优先，再 skipped/errors/pending，其余 status
@@ -475,12 +496,15 @@ const server = http.createServer((req, res) => {
               started: Date.now() / 1000 - 600 - i * 30,
               finished: st === "done" ? Date.now() / 1000 - 600 + 40 - i * 30 : null,
               output_files: st === "done" ? [`/mock/out/seed-${String(i + 1).padStart(3, "0")}.zh.srt`] : [],
-              message: st === "skipped" ? "字幕已存在 /media/jav/seed-x.zh.srt"
-                : st === "error" ? "转写失败（mock）：模拟的推理错误" : "",
+              message: seedMessage != null ? String(seedMessage) : (st === "skipped" ? "字幕已存在 /media/jav/seed-x.zh.srt"
+                : st === "error" ? "转写失败（mock）：模拟的推理错误" : ""),
               position: position || "",
               phase_detail: phase_detail || undefined,
+              lang_tag: seedLangTag ?? undefined,
+              output_mode: seedOutputMode ?? undefined,
+              conflict: seedConflict ?? undefined,
             });
-            const j = jobOf([t], { source_kind: "watch", label: `监听目录 · seed-${i + 1}`, id: `20260905-seed-${batch}-${String(i + 1).padStart(3, "0")}`, batch_id, batch_label });
+            const j = jobOf([t], { source_kind: "watch", label: seedLabel != null ? String(seedLabel) : `监听目录 · seed-${i + 1}`, id: `20260905-seed-${batch}-${String(i + 1).padStart(3, "0")}`, batch_id, batch_label });
             if (jobStep != null) j.step = jobStep; // 每任务限速（running seed 保持不推进等场景）
             if (i < paused) j.paused = true;
             // 确定性 created（间隔 60s，seed-n 最新）：created 降序的分页断言不依赖真实毫秒
@@ -651,11 +675,12 @@ const server = http.createServer((req, res) => {
           : (j.id === undefined ? t.name : (/\.[a-z0-9]+$/i.test(t.name) ? t.name : j.id + ".srt"));
         let stem = src.split("/").pop().replace(/\.[^.]+$/, "");
         if (/^[0-9a-f]{40}$/i.test(stem)) stem = j.id;
+        const lang = t.lang_tag || outputConvention().langTag;
         const body = srtFor(t.name);
         res.writeHead(200, {
           "Content-Type": "text/plain; charset=utf-8",
           "Content-Length": Buffer.byteLength(body),
-          "Content-Disposition": `attachment; filename="${stem}.zh.srt"`,
+          "Content-Disposition": `attachment; filename="${stem}.${lang}.srt"`,
         });
         res.end(body);
         return;

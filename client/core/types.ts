@@ -104,6 +104,12 @@ export interface JobRow {
   /** 本地扫描任务：提交前检测到的字幕状态（external/embedded/named）——制作图「已有字幕」提示 */
   sub_status?: string | null;
   output_files?: string[];
+  /** 任务实际输出语言标签（核心 Task DTO：ja_only→ja，其余 subtitle.lang_tag；旧核心缺省） */
+  lang_tag?: string | null;
+  /** 任务实际输出模式（zh / ja_only / bilingual；旧核心缺省） */
+  output_mode?: string | null;
+  /** 任务落位时实际生效的冲突策略（skip / overwrite / rename，auto 已解析；旧核心缺省） */
+  conflict?: string | null;
   /** 本地扫描任务的字幕回写状态（工作台本机回写）：ok / skipped_exists / skipped / failed:… */
   writeback?: string | null;
   /** 任务归属（web 工作台口径）：true = 本客户端提交（本机管线行 / 本工作台提交的服务行）；

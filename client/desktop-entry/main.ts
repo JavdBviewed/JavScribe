@@ -24,6 +24,9 @@ document.addEventListener("click", (ev) => {
   const row = a.closest(".job-row");
   const fn = row ? row.querySelector(".job-name .fn") : null;
   const videoName = (fn?.textContent || "").trim();
-  const srtName = videoName ? videoName.replace(/\.[^.]+$/, "") + SRT_SUFFIX : "subtitle.srt";
+  // 行内 download 属性已按任务 DTO 的输出语言标签生成（ja_only→.ja.srt 等）；
+  // 缺属性（旧行）才回落到旧的 .zh.srt 口径。
+  const srtName = (a.getAttribute("download") || "").trim()
+    || (videoName ? videoName.replace(/\.[^.]+$/, "") + SRT_SUFFIX : "subtitle.srt");
   void desktop.download(a.href, srtName);
 }, true);
