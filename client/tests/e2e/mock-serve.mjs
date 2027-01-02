@@ -220,6 +220,8 @@ function makeTask(path, opts = {}) {
     finished: opts.finished ?? null,
     // 复刻真实 serve 0.1.4+：阶段文案 + RTF 预估剩余秒（live progress）
     phase_detail: opts.phase_detail ?? (opts.status === "running" ? "模型加载中" : ""),
+    // seed 显式给定的阶段文案在 tick 中保持不变（用例可固定「翻译中文」等阶段）
+    fixed_phase_detail: opts.phase_detail || "",
     eta_s: opts.eta_s ?? null,
   };
 }
@@ -306,7 +308,7 @@ function tickOnce() {
       t.progress = Math.min(1, t.progress + (j.step ?? state.step));
       t.position_s = Math.round(t.duration_s * t.progress);
       t.position = fmtTs(t.position_s);
-      t.phase_detail = "转写日语";
+      t.phase_detail = t.fixed_phase_detail || "转写日语";
       t.eta_s = Math.round((1 - t.progress) * 100 * 10) / 10;
       if (t.progress >= 1) taskDone(t, `/mock/out/${t.name.replace(/\.[^.]+$/, "")}.zh.srt`);
     }
@@ -424,7 +426,8 @@ const server = http.createServer((req, res) => {
         return readBody().then((b) => {
           // 前 skipped 个 skipped、再 errors 个 error、再 pending 个 pending、其余 status
           const { n = 25, status = "done", skipped = 0, errors = 0, pending = 0, progress = 0,
-                  position = "", paused = 0, batch_id = null, batch_label = null, step: jobStep = null } = b ? JSON.parse(b) : {};
+                  position = "", paused = 0, batch_id = null, batch_label = null, step: jobStep = null,
+                  phase_detail = "" } = b ? JSON.parse(b) : {};
             const batch = ++state.seedSeq;
           for (let i = 0; i < n; i++) {
             // 0.2.50：paused 个（排队+挂起）优先，再 skipped/errors/pending，其余 status
@@ -442,6 +445,7 @@ const server = http.createServer((req, res) => {
               message: st === "skipped" ? "字幕已存在 /media/jav/seed-x.zh.srt"
                 : st === "error" ? "转写失败（mock）：模拟的推理错误" : "",
               position: position || "",
+              phase_detail: phase_detail || undefined,
             });
             const j = jobOf([t], { source_kind: "watch", label: `监听目录 · seed-${i + 1}`, id: `20260905-seed-${batch}-${String(i + 1).padStart(3, "0")}`, batch_id, batch_label });
             if (jobStep != null) j.step = jobStep; // 每任务限速（running seed 保持不推进等场景）

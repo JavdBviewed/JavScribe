@@ -25,6 +25,11 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
   await page.locator('#sec-ccfg details.cfg-advanced summary').first().click();
   await expect(page.locator("#cfg-subtitle-lang_tag")).toBeVisible();
   await expect(page.locator("#cfg-translate-target_lang")).toBeVisible();
+  // 翻译接口兼容项收在高级设置：严格 JSON Schema 开关 / 每批条数
+  await expect(page.locator("#cfg-translate-openai-json_schema")).toBeVisible();
+  await expect(page.locator("#cfg-translate-openai-json_schema")).toBeChecked();
+  await expect(page.locator("#cfg-translate-openai-batch_size")).toBeVisible();
+  await expect(page.locator("#cfg-translate-openai-batch_size")).toHaveValue("40");
 
   await tab(page, "files").click();
   await expect(page.locator("#cc-scan-exts")).toBeVisible();
@@ -138,6 +143,41 @@ test("字幕与翻译：翻译风格与术语表收进摘要行 + 编辑弹窗�
   await expect(page.locator("#cc-translate-summary")).toContainText("默认译词已设置（男、女）");
 });
 
+test("字幕与翻译：高级设置暴露翻译接口兼容项（JSON Schema 开关 / 每批条数）并可保存", async ({ page, request }) => {
+  const readConfig = async (): Promise<Record<string, unknown>> => {
+    const r = await request.get(`${MOCK}/config`, { headers: { "x-api-key": MOCK_KEY } });
+    expect(r.ok()).toBe(true);
+    const body = (await r.json()) as { items: Array<{ path: string; value: unknown }> };
+    return Object.fromEntries(body.items.map((it) => [it.path, it.value]));
+  };
+  await goView(page, "ccfg");
+  await tab(page, "subtitle").click();
+  await expect(page.locator("#cfg-translate-target_lang")).toBeVisible({ timeout: 10_000 });
+  // 默认收在高级设置里
+  await expect(page.locator("#cfg-translate-openai-json_schema")).toBeHidden();
+  await expect(page.locator("#cfg-translate-openai-batch_size")).toBeHidden();
+  await page.locator('#sec-ccfg [data-cfg-pane="subtitle"] details.cfg-advanced summary').click();
+  const schema = page.locator("#cfg-translate-openai-json_schema");
+  const batch = page.locator("#cfg-translate-openai-batch_size");
+  await expect(schema).toBeVisible();
+  await expect(schema).toBeChecked();
+  await expect(batch).toBeVisible();
+  await expect(batch).toHaveValue("40");
+  await schema.uncheck();
+  await batch.fill("60");
+  await expect(page.locator('#sec-ccfg [data-cfg-pane="subtitle"] .cfg-row.dirty')).toHaveCount(2);
+  await page.click('[data-cfg-pane="subtitle"] button.cfg-pane-save');
+  await expect(page.locator("#toasts .toast.ok", { hasText: "设置已保存" })).toBeVisible({ timeout: 10_000 });
+  const saved = await readConfig();
+  expect(saved["translate.openai.json_schema"]).toBe(false);
+  expect(saved["translate.openai.batch_size"]).toBe(60);
+  // 还原 mock 配置，避免影响后续用例
+  await request.put(`${MOCK}/config`, {
+    headers: { "x-api-key": MOCK_KEY },
+    data: { values: { "translate.openai.json_schema": true, "translate.openai.batch_size": 40 } },
+  });
+});
+
 test("存储与清理：清理缓存 / 清理历史需确认，完成后占用刷新，打开归档目录走桌面桥", async ({ page }) => {
   await goView(page, "ccfg");
   await tab(page, "storage").click();
@@ -226,12 +266,12 @@ test("任务与性能：上传音频格式分段控件标脏并可保存", async
   await page.click('[data-cfg-pane="perf"] button.cfg-pane-save');
   await expect(page.locator("#toasts .toast.ok", { hasText: "设置已保存" })).toBeVisible({ timeout: 10_000 });
   const api = { "X-Api-Key": "mock-key-123" };
-  const r = await request.get("http://127.0.0.1:8302/config", { headers: api });
+  const r = await request.get(`${MOCK}/config`, { headers: api });
   const body = (await r.json()) as { items: Array<{ path: string; value: unknown }> };
   const items = Object.fromEntries(body.items.map((i) => [i.path, i]));
   expect(items["transcribe.audio_format"].value).toBe("flac");
   // 还原 mock 配置，避免影响后续用例
-  await request.put("http://127.0.0.1:8302/config", {
+  await request.put(`${MOCK}/config`, {
     headers: api, data: { values: { "transcribe.audio_format": "wav" } },
   });
 });
@@ -325,7 +365,7 @@ test("生成字幕：日语转写 → 中文翻译摘要 + 缺模型态", async 
   await expect(page.locator("#dispatch-model-summary")).toContainText("中文翻译");
   await expect(page.locator("#dispatch-missing")).toBeHidden();
 
-  await request.put("http://127.0.0.1:8302/roles", { data: { roles: {
+  await request.put(`${MOCK}/roles`, { data: { roles: {
     transcription: { provider: "", model: "" },
     translation: { provider: "", model: "" },
     proofread: { provider: "", model: "" },

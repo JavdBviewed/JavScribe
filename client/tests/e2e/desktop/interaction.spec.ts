@@ -176,6 +176,23 @@ test("筛选 × 分页：25 条已完成 → 默认 10/页 3 页 → 切档 20 �
   await expect(page.locator("#jobs-empty-text")).toHaveText("当前筛选下无任务");
 });
 
+test("任务筛选计数：翻译阶段计入「进行中」与「全部」", async ({ page, request }) => {
+  // 固定阶段为「翻译中文」且不推进（step=0），验证 active 汇总包含 translating 桶
+  await mockSeed(request, { n: 1, status: "running", progress: 0.5, phase_detail: "翻译中文", step: 0 });
+  await goView(page, "jobs");
+  const row = page.locator(".job-row", { has: page.locator(".fn", { hasText: "seed-001.mp4" }) });
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  await expect(row.locator(".cell-pos")).toContainText("翻译中文");
+  const btn = (f: string) => page.locator(`#job-filter button[data-f="${f}"]`);
+  await expect(btn("translating")).toContainText("翻译中文 1");
+  await expect(btn("transcribing")).toContainText("转写日语 0");
+  await expect(btn("active")).toContainText("进行中 1");
+  await expect(btn("all")).toContainText("全部 1");
+  // 「进行中」筛选能查到翻译阶段行
+  await btn("active").click();
+  await expect(page.locator("#job-list .job-row")).toHaveCount(1);
+});
+
 test("扫描全流程：3 项（1 有字幕）→ 全选 → 入队 3 项 → 看板 3 行", async ({ page }) => {
   await goView(page, "dispatch");
   // 「忽略小于」默认 200MB 会把夹具小文件判成过小未选 → IPC 写 client config 置 0（每用例独立 userData，无需还原）

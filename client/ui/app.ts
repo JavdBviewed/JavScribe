@@ -16,6 +16,7 @@ import { folderGroupLabel, groupByDisk, multiGroupLabel } from "../core/disk-spl
 import { buildDoneJobIndex, matchScanItem, type ReconcilableRow } from "../core/scan-reconcile";
 import { CLEANUP_CATS, INTERRUPTED, TERMINAL_LIKE, LEDGER_STORE_KEY, cleanupCatOf, childFromPendingRow, migrateInterrupted, normalizeChild, pendingFingerprint, pruneLedger, type LedgerChild } from "../core/ledger";
 import { jobLabelMain, jobPrimaryName, matchJobSearch } from "../core/job-search";
+import { activeJobCount, type JobFilterCounts } from "../core/job-rows";
 import { activeVideoPathSet, normVideoPath, splitActiveDuplicates } from "../core/dedup-active";
 import { TransportError } from "../core/transport";
 import { $, esc } from "./dom";
@@ -2758,7 +2759,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
 
   function renderFilterBar(rows: JobRow[]) {
     const box = $("job-filter");
-    const counts: Record<string, number> = {
+    const counts: JobFilterCounts = {
       all: 0, active: 0, queued: 0, extracting: 0, transcribing: 0, translating: 0,
       done: 0, skipped: 0, failed: 0, paused: 0, interrupted: 0,
     };
@@ -2778,7 +2779,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       counts.skipped = state._summary.skipped + ledSkip;
       counts.failed = state._summary.failed + ledFail;
     }
-    counts.active = counts.queued + counts.extracting + counts.transcribing;
+    counts.active = activeJobCount(counts);
     counts.all = counts.active + counts.done + counts.skipped + counts.failed + counts.paused + counts.interrupted;
     const html = FILTERS.map(([f, zh]) =>
       `<button type="button" data-f="${f}" class="${state.filter === f ? "on" : ""}">${zh} <b>${counts[f]}</b></button>`,
@@ -6000,6 +6001,8 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     "scan.recurse": "「扫描目录」时是否递归进入子目录。",
     "storage.retention_days": "服务端自动清理周期：inbox 里的上传音轨与生成字幕副本，超过 N 天未被引用即删除；落在影片旁的成品字幕不受影响。",
     "transcribe.audio_format": "上传给转写接口的分块音频格式。wav = 保持旧行为（默认）；flac = 无损压缩，约省一半体积；mp3 / opus = 有损压缩，体积更小。非 wav 需要本机安装 ffmpeg 转码，转写服务端会用 ffmpeg 解码，效果一致。",
+    "translate.openai.json_schema": "开启时要求接口按严格 JSON Schema 返回；中转端点不支持时关闭，改用普通 JSON 对象输出。",
+    "translate.openai.batch_size": "每次发给翻译接口的字幕条数（1~200，默认 40）。",
   };
   // 各分区的「启用」项：未勾选时其余项置灰（仍可编辑）
   const GATE_SEC: Record<string, string> = {
@@ -7530,6 +7533,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       "subtitle.embedded_langs", "subtitle.filter_vocalisations", "subtitle.show_speaker", "subtitle.marker",
       "translate.target_lang", "translate.style", "translate.glossary",
       "translate.term_male", "translate.term_female",
+      "translate.openai.json_schema", "translate.openai.batch_size",
     ]);
     const perfItems = pickPaths([
       "transcribe.concurrency", "transcribe.timeout_s",
@@ -7542,6 +7546,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const SUB_ADVANCED = new Set([
       "subtitle.lang_tag", "subtitle.skip_if_exists", "subtitle.overwrite",
       "subtitle.embedded_langs", "subtitle.marker",
+      "translate.openai.json_schema", "translate.openai.batch_size",
     ]);
     const PERF_ADVANCED = new Set(["transcribe.language"]);
 
@@ -7880,7 +7885,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       `<button type="button" class="cfg-tab${k === "model" ? " on" : ""}" role="tab" data-cctab="${k}" aria-selected="${k === "model" ? "true" : "false"}">${esc(label)}</button>`).join("")}</div>`;
     html += `<div class="cc-pane" data-pane="model">${modelHtml}</div>`;
     html += `<div class="cc-pane" data-pane="subtitle" hidden>${
-      cfgPane("subtitle", subDisplayItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹", translateExtraByGroup)
+      cfgPane("subtitle", subDisplayItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹、翻译接口兼容", translateExtraByGroup)
     }</div>`;
     html += `<div class="cc-pane" data-pane="files" hidden>${filesHtml}</div>`;
     html += `<div class="cc-pane" data-pane="perf" hidden>${perfHtml}</div>`;
