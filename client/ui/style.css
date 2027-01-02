@@ -1904,6 +1904,17 @@ body.desktop main > section.view-on { display: block; }
 }
 .cc-translate-line .btn { flex: none; }
 .cc-cfg-hidden { display: none; }
+.storage-usage { display: flex; flex-direction: column; }
+.storage-usage-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 8px 0; border-bottom: 1px dashed var(--line);
+}
+.storage-usage-row:last-child { border-bottom: none; }
+.storage-usage-k { color: var(--muted); }
+.storage-usage-v { font-weight: 650; }
+.storage-usage-row.total { border-top: 1px solid var(--line); border-bottom: none; margin-top: 2px; padding-top: 8px; }
+.storage-usage-row.total .storage-usage-k { color: var(--fg); font-weight: 650; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .set-note-title { font-weight: 700; margin-bottom: 4px; }
 
 /* 帮助图标 tooltip 方向变体（由 JS 按视口空间临时加类） */

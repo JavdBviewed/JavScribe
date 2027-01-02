@@ -35,6 +35,8 @@ Endpoints (all JSON unless noted):
                                    subtitle detection (X-Api-Key required)
   POST /scan/submit            -> {"files": [abs paths]} queue local videos
                                    (X-Api-Key required)
+  GET  /storage/usage          -> 本机占用分类统计（识别/翻译缓存、任务归档、临时与日志）
+  POST /storage/cleanup        -> {"categories": [...]} 按分类清理本机占用，返回释放空间/删除数
 
 Used for: watching progress from a browser/`curl` on the server box, and the
 remote flow (the client extracts audio with ffmpeg and PUTs it here; only
@@ -67,6 +69,7 @@ from . import metrics as metricslib
 from . import readiness as readinesslib
 from . import subprobe
 from . import providers as provider_lib
+from . import storage as storagelib
 from .request_index import RequestIndex, TOKEN_RE
 
 if TYPE_CHECKING:
@@ -591,6 +594,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"ok": True, "profile": self.profile, "items": build_config_view(self.engine.cfg)})
             return
+        if len(parts) == 2 and parts[0] == "storage" and parts[1] == "usage":
+            # 本机占用统计（设置 → 存储与清理；只统计 JavScribe 自己的目录）
+            self._send(200, storagelib.collect_usage(self.engine, self.inbox_dir))
+            return
         if len(parts) == 1 and parts[0] == "providers":
             self._send(200, {"ok": True, **providers_view(self.engine.cfg)})
             return
@@ -665,6 +672,32 @@ class _Handler(BaseHTTPRequestHandler):
     # -- POST /jobs/<id>/retry + /scan/submit ---------------------------------
     def do_POST(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "storage" and parts[1] == "cleanup":
+            # 按分类清理本机占用；请求体 {"categories": [...]}，省略 = 全部分类
+            body = self._read_json_body()
+            if body is None:
+                return
+            try:
+                cats = storagelib.validate_categories(body.get("categories"))
+            except ValueError as ex:
+                self._send(400, {"ok": False, "error": str(ex)})
+                return
+            try:
+                result = storagelib.cleanup_storage(self.engine, cats, self.inbox_dir)
+            except Exception as ex:  # noqa: BLE001 - 清理失败不得让接口 500
+                self.engine.log(f"[storage] 清理失败: {ex}")
+                result = storagelib.collect_usage(self.engine, self.inbox_dir)
+                self._send(200, {
+                    "ok": True,
+                    "categories": [],
+                    "freed_bytes": 0,
+                    "deleted": 0,
+                    "skipped": 0,
+                    "usage": result,
+                })
+                return
+            self._send(200, result)
+            return
         if len(parts) == 1 and parts[0] == "providers":
             body = self._read_json_body()
             if body is None:

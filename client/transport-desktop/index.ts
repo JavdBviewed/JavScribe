@@ -10,6 +10,7 @@
 import { TransportError, type PauseAllResult, type Transport, type UploadDispatch, type UploadProgress } from "../core/transport";
 import type {
   BatchOpResult, BatchRecord, ClientConfig, ConfigItem, Engine, Health, JobRow, JobSummary, MetricsResponse, ProviderTestResult, ProviderTranscriptionTestResult, ProviderTranslationTestResult, ProvidersPayload, ReadinessPayload, RolesConfig, ScanResult, ScanTaskSnapshot, UpdateInfo, UploadStatus,
+  StorageCleanupResult, StorageUsage,
 } from "../core/types";
 import type { JavDesktop, UploadDispatchResult } from "../core/desktop-bridge";
 
@@ -131,6 +132,8 @@ export const desktopTransport: Transport = {
   retryJob: (engine, jobId) => call<{ jobId: string }>("retryJob", engine, jobId),
   cancelJob: (engine, jobId) => call<{ status: string }>("cancelJob", engine, jobId),
   getConfig: (name) => call<ConfigItem[]>("getConfig", name),
+  getStorageUsage: (name) => call<StorageUsage>("getStorageUsage", name),
+  cleanupStorage: (name, categories) => call<StorageCleanupResult>("cleanupStorage", name, JSON.stringify(categories)),
   getProviders: (name) => call<ProvidersPayload>("getProviders", name),
   saveProvider: (name, provider) => call<ProvidersPayload>("saveProvider", name, JSON.stringify(provider)),
   deleteProvider: (name, id) => call<ProvidersPayload>("deleteProvider", name, id),

@@ -18,6 +18,7 @@ const api: Omit<JavDesktop, "update" | "watch" | "localServe" | "win" | "audioCa
     ipcRenderer.invoke("pick-video-folder") as Promise<PickFolderItem[] | null>,
 
   pickDir: (title?: string) => ipcRenderer.invoke("pick-dir", title) as Promise<string | null>,
+  openPath: (p: string) => ipcRenderer.invoke("open-path", p) as Promise<FileOpResult>,
   readSrt: async (p: string): Promise<{ path: string; name: string; size_mb: number; text: string }> => {
     const r = (await ipcRenderer.invoke("read-srt", p)) as {
       ok: boolean; error?: string; data?: { path: string; name: string; size_mb: number; text: string };

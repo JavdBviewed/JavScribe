@@ -170,6 +170,8 @@ export interface JavDesktop {
   pickVideoFolder(): Promise<PickFolderItem[] | null>;
   /** 通用目录选择对话框（「扫描目录」浏览）；取消返回 null */
   pickDir(title?: string): Promise<string | null>;
+  /** 用系统文件管理器打开本机目录（存储与清理「打开归档目录」）；仅接受已存在的目录 */
+  openPath(p: string): Promise<FileOpResult>;
   /** 字幕预览读文件（main 侧校验字幕扩展名/≤2MB）；失败 throw */
   readSrt(p: string): Promise<{ path: string; name: string; size_mb: number; text: string }>;
   writeSrt(videoPath: string, srtName: string, data: Uint8Array): Promise<FileOpResult>;

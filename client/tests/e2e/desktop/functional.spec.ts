@@ -288,6 +288,37 @@ test("config 错误文案：服务端未设 Key → 403 文案；Key 不符 → 
   expect((await icall(page, "putEngineKey", "mock", MOCK_KEY)).ok).toBe(true);
 });
 
+test("storage IPC：getStorageUsage 四类占用 + cleanupStorage 分类清理与校验", async ({ page }) => {
+  const u = await icall(page, "getStorageUsage", "mock");
+  expect(u.ok).toBe(true);
+  const usage = u.data as {
+    total_bytes: number;
+    categories: Array<{ key: string; label: string; bytes: number; items: number }>;
+  };
+  expect(usage.categories.map((c) => c.key)).toEqual([
+    "asr_cache", "translation_cache", "archive", "temp",
+  ]);
+  expect(usage.categories.map((c) => c.label)).toEqual([
+    "日语识别缓存", "中文翻译缓存", "任务归档", "临时与日志",
+  ]);
+  const asr = usage.categories.find((c) => c.key === "asr_cache");
+  expect(asr?.bytes ?? 0).toBeGreaterThan(0);
+  expect(usage.total_bytes).toBe(usage.categories.reduce((s, c) => s + c.bytes, 0));
+
+  const bad = await icall(page, "cleanupStorage", "mock", JSON.stringify(["nope"]));
+  expect(bad.ok).toBe(false);
+  expect(bad.error).toContain("不支持的分类");
+
+  const r = await icall(page, "cleanupStorage", "mock", JSON.stringify(["asr_cache"]));
+  expect(r.ok).toBe(true);
+  const res = r.data as { deleted: number; freed_bytes: number };
+  expect(res.deleted).toBeGreaterThan(0);
+  expect(res.freed_bytes).toBeGreaterThan(0);
+  const u2 = (await icall(page, "getStorageUsage", "mock")).data as typeof usage;
+  expect(u2.categories.find((c) => c.key === "asr_cache")?.bytes ?? -1).toBe(0);
+  expect(u2.categories.find((c) => c.key === "archive")?.bytes ?? 0).toBeGreaterThan(0);
+});
+
 test("scan + submitScan IPC：三项（1 有字幕）/ Windows 路径 / 不存在 / 空 files", async ({ page, request }) => {
   const ok = await icall(page, "scan", "mock", "/media/jav");
   expect(ok.ok).toBe(true);

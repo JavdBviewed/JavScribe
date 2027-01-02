@@ -6,7 +6,8 @@
 // （服务端 detail 优先，否则 "HTTP <status>" / "网络错误"）；e.network === true 表示网络层失败。
 
 import type {
-  BatchOpResult, BatchRecord, ConfigItem, Engine, Health, JobRow, ReadinessPayload, ScanResult, UpdateInfo, UploadStatus,
+  BatchOpResult, BatchRecord, ConfigItem, Engine, Health, JobRow, ReadinessPayload, ScanResult,
+  StorageCleanupResult, StorageUsage, UpdateInfo, UploadStatus,
 } from "./types";
 
 export type UploadProgress = (loadedBytes: number, totalBytes: number, pct: number) => void;
@@ -143,6 +144,10 @@ export interface Transport {
   getReadiness?(name: string): Promise<ReadinessPayload>;
   /** 保存设置；失败 throw(detail 或 "<status>") */
   putConfig(name: string, values: Record<string, unknown>): Promise<void>;
+  /** 本机占用分类统计（serve /storage/usage；设置 → 存储与清理） */
+  getStorageUsage?(name: string): Promise<StorageUsage>;
+  /** 按分类清理本机占用（serve /storage/cleanup）；返回释放空间与删除数 */
+  cleanupStorage?(name: string, categories: string[]): Promise<StorageCleanupResult>;
   /** 客户端（本机工作台）并发设置；web = /api/client-config，desktop = IPC（userData/client-config.json 独立落盘） */
   getClientConfig?(): Promise<import("./types").ClientConfig>;
   putClientConfig?(cfg: import("./types").ClientConfig): Promise<void>;

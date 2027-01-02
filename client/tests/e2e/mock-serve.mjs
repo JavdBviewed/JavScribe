@@ -4,6 +4,7 @@
 // 用法: node mock-serve.mjs [port]   默认 8301，仅监听 127.0.0.1
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 
 // 端口：位置参数或 --port N（本地核心集成 e2e 用客户端同款 --port 调用约定）
 const _lsArgv = process.argv.slice(2);
@@ -69,6 +70,23 @@ const SCAN_TREE = {
 };
 const SCAN_DIRS = Object.keys(SCAN_TREE);
 
+// ---- 本机占用（GET /storage/usage、POST /storage/cleanup；与 serve 同形）----
+const STORAGE_KEYS = ["asr_cache", "translation_cache", "archive", "temp"];
+function freshStorage() {
+  return {
+    data_dir: "/mock/javscribe",
+    inbox_dir: "/mock/javscribe/inbox",
+    archive_dir: tmpdir(),
+    cache_db: "/mock/javscribe/cache/asr-chunks.db",
+    categories: [
+      { key: "asr_cache", label: "日语识别缓存", bytes: Math.round(12.4 * 1024 ** 3), items: 120 },
+      { key: "translation_cache", label: "中文翻译缓存", bytes: Math.round(3.1 * 1024 ** 3), items: 45 },
+      { key: "archive", label: "任务归档", bytes: Math.round(18.6 * 1024 ** 3), items: 22 },
+      { key: "temp", label: "临时与日志", bytes: Math.round(0.7 * 1024 ** 3), items: 8 },
+    ],
+  };
+}
+
 // ---- 状态 ----
 const state = {
   version: VERSION,     // 可经 /_mock/version 切换（更新检查 e2e：模拟服务落后于最新镜像）
@@ -109,7 +127,21 @@ const state = {
     translation: { provider: "p_mock", model: "Qwen4-35B-A3B-Uncensored" },
     proofread: { provider: "", model: "" },
   },
+  storage: freshStorage(),
 };
+
+function storageUsage() {
+  const categories = state.storage.categories.map((c) => ({ ...c }));
+  return {
+    ok: true,
+    data_dir: state.storage.data_dir,
+    inbox_dir: state.storage.inbox_dir,
+    archive_dir: state.storage.archive_dir,
+    cache_db: state.storage.cache_db,
+    total_bytes: categories.reduce((sum, c) => sum + c.bytes, 0),
+    categories,
+  };
+}
 
 function metricsCounts() {
   let running = 0, queued = 0, paused = 0, done = 0, skipped = 0, failed = 0, canceled = 0;
@@ -344,7 +376,7 @@ const server = http.createServer((req, res) => {
         });
       }
       if (sub === "resume") { state.paused = false; return send(200, { ok: true }); }
-      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = [{ id: 'p_mock', name: 'Mock 供应商', base_url: 'http://127.0.0.1:8302/v1', api_key: 'mock-key-123' }]; state.roles = { transcription: { provider: 'p_mock', model: 'MOSS-Transcribe' }, translation: { provider: 'p_mock', model: 'Qwen4-35B-A3B-Uncensored' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
+      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = [{ id: 'p_mock', name: 'Mock 供应商', base_url: 'http://127.0.0.1:8302/v1', api_key: 'mock-key-123' }]; state.roles = { transcription: { provider: 'p_mock', model: 'MOSS-Transcribe' }, translation: { provider: 'p_mock', model: 'Qwen4-35B-A3B-Uncensored' }, proofread: { provider: '', model: '' } }; state.storage = freshStorage(); applyTick(); return send(200, { ok: true }); }
       if (sub === "restart-jobs") { state.jobs.clear(); return send(200, { ok: true }); }
       if (sub === "lose-next-admission") { state.loseNextAdmission = true; return send(200, { ok: true }); }
       if (sub === "hide-jobs") { return readBody().then((b) => { state.hideJobs = !!JSON.parse(b || "{}").hide; return send(200, { ok: true }); }); }
@@ -529,6 +561,9 @@ const server = http.createServer((req, res) => {
         return it;
       });
       return send(200, { ok: true, profile: "default", items });
+    }
+    if (parts.length === 2 && parts[0] === "storage" && parts[1] === "usage") {
+      return send(200, storageUsage());
     }
     if (parts[0] === "providers") {
       const providers = state.providers.map((p) => ({
@@ -825,6 +860,34 @@ const server = http.createServer((req, res) => {
       if (token) state.requests.set(token, j.id);
       if (state.loseNextAdmission) { state.loseNextAdmission = false; return res.destroy(); }
       return send(201, { ok: true, job_id: j.id, files: files.length });
+    });
+    return;
+  }
+
+  // ---- POST /jobs/pause|resume（用户面队列暂停，mock 无队列：冻结全部在途）----
+  // ---- POST /storage/cleanup（与 serve 同形：按分类清理，返回释放字节 / 删除数）----
+  if (req.method === "POST" && parts.length === 2 && parts[0] === "storage" && parts[1] === "cleanup") {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let body;
+      try { body = JSON.parse(b || "{}"); } catch { return sendErr(400, "body 不是合法 JSON"); }
+      const cats = body.categories === undefined ? STORAGE_KEYS.slice() : body.categories;
+      if (!Array.isArray(cats) || !cats.length) return sendErr(400, "categories 需要非空数组");
+      for (const c of cats) if (!STORAGE_KEYS.includes(c)) return sendErr(400, `不支持的分类: ${c}`);
+      const results = [];
+      let freed = 0, deleted = 0, skipped = 0;
+      for (const key of STORAGE_KEYS) {
+        const cat = state.storage.categories.find((x) => x.key === key);
+        let f = 0, d = 0;
+        if (cats.includes(key) && cat) {
+          f = cat.bytes; d = cat.items;
+          cat.bytes = 0; cat.items = 0;
+        }
+        results.push({ key, label: cat ? cat.label : key, freed_bytes: f, deleted: d, skipped: 0 });
+        freed += f; deleted += d;
+      }
+      return send(200, { ok: true, categories: results, freed_bytes: freed, deleted, skipped, usage: storageUsage() });
     });
     return;
   }

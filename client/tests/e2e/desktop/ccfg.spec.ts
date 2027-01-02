@@ -2,6 +2,7 @@
 // 模型页接供应商接口；各页签表单独立保存；client-config.json / settings.json / watch.json 分文件持久化。
 import { test, expect, goView, relaunch, MOCK, MOCK_KEY } from "./helpers";
 import { readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 function tab(page: import("@playwright/test").Page, key: string) {
@@ -45,6 +46,15 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
 
   await tab(page, "storage").click();
   await expect(page.locator("#cfg-storage-retention_days")).toBeVisible();
+  await expect(page.locator("#cfg-translate-cache_enabled")).toBeVisible();
+  await expect(page.locator("#storage-usage")).toContainText("日语识别缓存", { timeout: 10_000 });
+  for (const label of ["中文翻译缓存", "任务归档", "临时与日志"]) {
+    await expect(page.locator("#storage-usage")).toContainText(label);
+  }
+  await expect(page.locator("#storage-usage")).toContainText("12.4 GB");
+  await expect(page.locator("#storage-clean-cache")).toBeVisible();
+  await expect(page.locator("#storage-clean-history")).toBeVisible();
+  await expect(page.locator("#storage-open-archive")).toBeVisible();
 
   await tab(page, "update").click();
   await expect(page.locator("#cc-up-enabled")).toBeVisible();
@@ -126,6 +136,59 @@ test("字幕与翻译：翻译风格与术语表收进摘要行 + 编辑弹窗�
   await tab(page, "subtitle").click();
   await expect(page.locator("#cc-translate-summary")).toContainText("术语 2 条", { timeout: 10_000 });
   await expect(page.locator("#cc-translate-summary")).toContainText("默认译词已设置（男、女）");
+});
+
+test("存储与清理：清理缓存 / 清理历史需确认，完成后占用刷新，打开归档目录走桌面桥", async ({ page }) => {
+  await goView(page, "ccfg");
+  await tab(page, "storage").click();
+  await expect(page.locator("#storage-usage")).toContainText("12.4 GB", { timeout: 10_000 });
+
+  // 取消确认 → 不清理
+  await page.evaluate(() => {
+    (window as unknown as { __confirms?: string[] }).__confirms = [];
+    window.confirm = (msg?: string) => {
+      (window as unknown as { __confirms: string[] }).__confirms.push(String(msg || ""));
+      return false;
+    };
+  });
+  await page.click("#storage-clean-cache");
+  let msgs = await page.evaluate(() => (window as unknown as { __confirms: string[] }).__confirms);
+  expect(msgs[0]).toContain("清理日语识别缓存");
+  await expect(page.locator('#storage-usage [data-storage-key="asr_cache"] .storage-usage-v')).toHaveText("12.4 GB");
+
+  // 确认 → 清理缓存（识别 + 翻译），占用刷新为 0
+  await page.evaluate(() => { window.confirm = () => true; });
+  await page.click("#storage-clean-cache");
+  await expect(page.locator("#toasts .toast.ok", { hasText: "已清理缓存" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#storage-usage [data-storage-key="asr_cache"] .storage-usage-v')).toHaveText("0 B");
+  await expect(page.locator('#storage-usage [data-storage-key="translation_cache"] .storage-usage-v')).toHaveText("0 B");
+  await expect(page.locator('#storage-usage [data-storage-key="archive"] .storage-usage-v')).toHaveText("18.6 GB");
+
+  // 清理历史（归档 + 临时与日志）
+  await page.evaluate(() => {
+    (window as unknown as { __confirms: string[] }).__confirms = [];
+    window.confirm = (msg?: string) => {
+      (window as unknown as { __confirms: string[] }).__confirms.push(String(msg || ""));
+      return true;
+    };
+  });
+  await page.click("#storage-clean-history");
+  msgs = await page.evaluate(() => (window as unknown as { __confirms: string[] }).__confirms);
+  expect(msgs[0]).toContain("清理任务归档");
+  await expect(page.locator("#toasts .toast.ok", { hasText: "已清理历史" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('#storage-usage [data-storage-key="archive"] .storage-usage-v')).toHaveText("0 B");
+  await expect(page.locator('#storage-usage [data-storage-key="temp"] .storage-usage-v')).toHaveText("0 B");
+
+  // 打开归档目录：e2e 捕获 shell.openPath 收到的目录
+  await page.click("#storage-open-archive");
+  await expect(page.locator("#toasts .toast.ok", { hasText: "已打开归档目录" })).toBeVisible({ timeout: 10_000 });
+  const opened = await page.evaluate(async () => {
+    const r = await (window as unknown as {
+      javDesktop: { call(m: string, a?: string[]): Promise<{ ok: boolean; data?: unknown }> };
+    }).javDesktop.call("openedPaths", []);
+    return r.data;
+  });
+  expect(opened).toContain(tmpdir());
 });
 
 test("任务与性能：改并发保存 → client-config.json 落盘 → 重启后仍在", async ({ app, userData, page }) => {

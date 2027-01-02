@@ -141,6 +141,8 @@ export async function launchApp(
       JAVSCRIBE_UPDATE_INTERVAL_S: "3",
       // 外链（target=_blank）交系统浏览器：记录实际交出的 URL 供 t-call openedExternal 断言
       JAVSCRIBE_OPEN_EXTERNAL_CAPTURE: "1",
+      // 存储与清理「打开归档目录」：记录 shell.openPath 交出的目录供 t-call openedPaths 断言
+      JAVSCRIBE_OPEN_PATH_CAPTURE: "1",
       // e2e 容器无浏览器：openExternal→xdg-open 走 /bin/true 秒退，
       // 避免 xfce4-mime-helper 孤儿进程持 Electron stdio fd 致 app.close() 挂死
       BROWSER: "/bin/true",
@@ -190,6 +192,7 @@ export async function launchPackedApp(userData: string, extraEnv: Record<string,
       JAVSCRIBE_UPDATE_INTERVAL_S: "3",
       // 外链（target=_blank）交系统浏览器：记录实际交出的 URL 供 t-call openedExternal 断言
       JAVSCRIBE_OPEN_EXTERNAL_CAPTURE: "1",
+      JAVSCRIBE_OPEN_PATH_CAPTURE: "1",
       // e2e 跑的是 linux-unpacked（非 AppImage 运行时）：electron-updater 的 Linux 实现
       // （AppImageUpdater）默认只在 APPIMAGE 环境变量存在时启用检查/下载链路。
       // 真实 AppImage 运行时由内核 magic 自动设置该变量，这里仿真之（值=当前二进制路径，

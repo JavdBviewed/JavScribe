@@ -1433,6 +1433,13 @@ function registerIpc(): void {
           }
           return { ok: true, data: openedExternalUrls.slice() };
         }
+        case "openedPaths": {
+          // e2e：读 shell.openPath 实际交出的目录（需 env JAVSCRIBE_OPEN_PATH_CAPTURE=1）
+          if (process.env.JAVSCRIBE_OPEN_PATH_CAPTURE !== "1") {
+            return { ok: false, error: "capture 未启用（JAVSCRIBE_OPEN_PATH_CAPTURE=1）" };
+          }
+          return { ok: true, data: openedPaths.slice() };
+        }
         case "listJobs": {
           const s = await refresh();
           return { ok: true, data: jobRows(s.engines) };
@@ -1550,6 +1557,33 @@ function registerIpc(): void {
           });
           if (r.status !== 200) throw configError(r.status, r.data);
           return { ok: true };
+        }
+        case "getStorageUsage": {
+          // 本机占用分类统计（设置 → 存储与清理）
+          const entry = engineByName(String(a0));
+          const r = await httpJson<any>(entry.url + "/storage/usage", { timeoutMs: 15000 });
+          if (r.status === 404) return { ok: false, error: "本地核心版本过旧，不支持本机占用查询" };
+          if (r.status !== 200) throw serveError(r.status, r.data);
+          return { ok: true, data: r.data };
+        }
+        case "cleanupStorage": {
+          // 按分类清理本机占用；categories 以 JSON 数组字符串透传
+          const entry = engineByName(String(a0));
+          let categories: string[] = [];
+          try {
+            const parsed = JSON.parse(String(a1 || "[]"));
+            if (Array.isArray(parsed)) categories = parsed.map((x) => String(x));
+          } catch {
+            return { ok: false, error: "categories 参数非法" };
+          }
+          const r = await httpJson<any>(entry.url + "/storage/cleanup", {
+            method: "POST",
+            body: JSON.stringify({ categories }),
+            timeoutMs: 60000,
+          });
+          if (r.status === 404) return { ok: false, error: "本地核心版本过旧，不支持本机清理" };
+          if (r.status !== 200) throw serveError(r.status, r.data);
+          return { ok: true, data: r.data };
         }
         case "getProviders": {
           const entry = engineByName(String(a0));
@@ -2504,6 +2538,28 @@ function registerIpc(): void {
     });
     if (r.canceled || !r.filePaths.length) return null;
     return r.filePaths[0];
+  });
+
+  // 存储与清理「打开归档目录」：只接受已存在的目录，交系统文件管理器打开
+  ipcMain.handle("open-path", async (_ev, p: unknown) => {
+    const target = typeof p === "string" ? p : "";
+    if (!target) return { ok: false, error: "缺少目录路径" };
+    try {
+      const st = await fs.promises.stat(target);
+      if (!st.isDirectory()) return { ok: false, error: "不是目录" };
+    } catch {
+      return { ok: false, error: "目录不存在" };
+    }
+    if (process.env.JAVSCRIBE_OPEN_PATH_CAPTURE === "1") {
+      openedPaths.push(target);
+      return { ok: true, path: target };
+    }
+    try {
+      const err = await shell.openPath(target);
+      return err ? { ok: false, error: err } : { ok: true, path: target };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
   });
 
   // 字幕预览（扫描面板「外部 srt」/ 任务表）：只放行字幕扩展名 + ≤2MB 常规文件
@@ -4175,6 +4231,8 @@ async function ensureLocalServe(): Promise<void> {
 
 // 测试钩子：已交给系统浏览器的 URL（JAVSCRIBE_OPEN_EXTERNAL_CAPTURE=1 时记录；e2e 经 t-call openedExternal 读）
 const openedExternalUrls: string[] = [];
+// 测试钩子：已交给 shell.openPath 的目录（JAVSCRIBE_OPEN_PATH_CAPTURE=1 时记录；e2e 经 t-call openedPaths 读）
+const openedPaths: string[] = [];
 
 /** 日志中心：清理 7 天前的 daily 文件（whenReady 调；文件数小，同步无妨） */
 function pruneOldLogs(): void {
