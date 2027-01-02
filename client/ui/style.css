@@ -1820,7 +1820,7 @@ body.desktop main > section.view-on { display: block; }
 .cfg-row.dirty input, .cfg-row.dirty select { border-color: var(--accent); }
 .cfg-row.cfg-dim { opacity: 0.5; }
 .cfg-row.cfg-dim input, .cfg-row.cfg-dim select { background: var(--bg); }
-.modal-body .cfg-row input, .modal-body .cfg-row select {
+.modal-body .cfg-row input, .modal-body .cfg-row select, .modal-body .cfg-row textarea {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -1828,6 +1828,10 @@ body.desktop main > section.view-on { display: block; }
   padding: 7px 10px;
   font-size: 13px;
 }
+.modal-body .cfg-row textarea { width: 100%; resize: vertical; font-family: inherit; line-height: 1.5; }
+.translate-form { display: flex; flex-direction: column; gap: 12px; }
+.translate-form .cfg-row input { width: 100%; }
+#translate-modal-glossary { min-height: 140px; }
 .cfg-foot {
   position: sticky; bottom: 0;
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -1883,6 +1887,20 @@ body.desktop main > section.view-on { display: block; }
 .cc-watch-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cc-watch-row #cc-watch-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-card .cfg-row input:not([type="checkbox"]) { width: 100%; max-width: 560px; }
+/* 翻译风格与术语表：主表单摘要行（4 个字段收进编辑弹窗，原控件隐藏保留） */
+.cc-translate-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.cc-translate-summary {
+  flex: 1; min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cc-translate-line .btn { flex: none; }
+.cc-cfg-hidden { display: none; }
 .set-note-title { font-weight: 700; margin-bottom: 4px; }
 
 /* 帮助图标 tooltip 方向变体（由 JS 按视口空间临时加类） */

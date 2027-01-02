@@ -1,6 +1,6 @@
 // 设置 tab（桌面形态）：六个分类子页签（模型 / 字幕与翻译 / 文件与监听 / 任务与性能 / 存储与清理 / 更新与日志）
 // 模型页接供应商接口；各页签表单独立保存；client-config.json / settings.json / watch.json 分文件持久化。
-import { test, expect, goView, relaunch } from "./helpers";
+import { test, expect, goView, relaunch, MOCK, MOCK_KEY } from "./helpers";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -48,6 +48,81 @@ test("设置页：六个分类子页签 + 各页签内容 + 模型供应商入�
   await expect(page.locator("#cc-up-mirror")).toBeVisible();
   await expect(page.locator("#cc-up-proxy")).toBeVisible();
   await expect(page.locator("#cc-open-logs")).toBeVisible();
+});
+
+test("字幕与翻译：翻译风格与术语表收进摘要行 + 编辑弹窗（保存 / 取消）", async ({ page, request }) => {
+  const readConfig = async (): Promise<Record<string, unknown>> => {
+    const r = await request.get(`${MOCK}/config`, { headers: { "x-api-key": MOCK_KEY } });
+    expect(r.ok()).toBe(true);
+    const body = (await r.json()) as { items: Array<{ path: string; value: unknown }> };
+    return Object.fromEntries(body.items.map((it) => [it.path, it.value]));
+  };
+  await goView(page, "ccfg");
+  await tab(page, "subtitle").click();
+
+  // 主表单不再平铺 4 个字段：摘要行 + 编辑按钮；其余字段仍在
+  const summary = page.locator("#cc-translate-summary");
+  await expect(summary).toBeVisible({ timeout: 10_000 });
+  await expect(summary).toContainText("风格未设置");
+  await expect(summary).toContainText("术语 0 条");
+  await expect(summary).toContainText("默认译词未设置");
+  await expect(page.locator("#cc-translate-edit")).toBeVisible();
+  await expect(page.locator("#cfg-translate-style")).toBeHidden();
+  await expect(page.locator("#cfg-translate-glossary")).toBeHidden();
+  await expect(page.locator("#cfg-translate-term_male")).toBeHidden();
+  await expect(page.locator("#cfg-translate-term_female")).toBeHidden();
+  await expect(page.locator("#cfg-subtitle-output_mode")).toBeVisible();
+  await expect(page.locator("#cfg-translate-target_lang")).toBeVisible();
+
+  // 打开弹窗 → 编辑后取消：不写入 config，摘要不变
+  await page.click("#cc-translate-edit");
+  await expect(page.locator("#modal-backdrop")).toBeVisible();
+  await expect(page.locator("#modal-title")).toHaveText("翻译风格与日→中术语表");
+  await expect(page.locator("#translate-modal-style")).toBeVisible();
+  await expect(page.locator("#translate-modal-glossary")).toBeVisible();
+  await expect(page.locator("#translate-modal-term-male")).toBeVisible();
+  await expect(page.locator("#translate-modal-term-female")).toBeVisible();
+  await page.fill("#translate-modal-style", "口语化");
+  await page.fill("#translate-modal-glossary", "おっぱい-胸部\nちんぽ-阴茎");
+  await page.fill("#translate-modal-term-male", "阴茎");
+  await page.fill("#translate-modal-term-female", "胸部");
+  await page.click("#translate-cancel");
+  await expect(page.locator("#modal-backdrop")).toBeHidden();
+  await expect(summary).toContainText("风格未设置");
+  await expect(summary).toContainText("术语 0 条");
+  const afterCancel = await readConfig();
+  expect(afterCancel["translate.style"]).toBe("");
+  expect(afterCancel["translate.glossary"]).toBe("");
+  expect(afterCancel["translate.term_male"]).toBe("");
+  expect(afterCancel["translate.term_female"]).toBe("");
+
+  // 再开 → 保存：写入 config、刷新摘要，且不残留脏标记
+  await page.click("#cc-translate-edit");
+  await expect(page.locator("#translate-modal-style")).toHaveValue("");
+  await page.fill("#translate-modal-style", "口语化，保留语气");
+  await page.fill("#translate-modal-glossary", "おっぱい-胸部\nちんぽ-阴茎");
+  await page.fill("#translate-modal-term-male", "阴茎");
+  await page.fill("#translate-modal-term-female", "胸部");
+  await page.click("#translate-save");
+  await expect(page.locator("#modal-backdrop")).toBeHidden();
+  await expect(summary).toContainText("风格：口语化，保留语气");
+  await expect(summary).toContainText("术语 2 条");
+  await expect(summary).toContainText("默认译词已设置（男、女）");
+  await expect(page.locator('[data-cfg-pane="subtitle"] [data-dirty="subtitle"]')).toHaveText("无改动");
+  await expect(page.locator('#sec-ccfg [data-cfg-pane="subtitle"] .cfg-row.dirty')).toHaveCount(0);
+  const afterSave = await readConfig();
+  expect(afterSave["translate.style"]).toBe("口语化，保留语气");
+  expect(afterSave["translate.glossary"]).toBe("おっぱい-胸部\nちんぽ-阴茎");
+  expect(afterSave["translate.term_male"]).toBe("阴茎");
+  expect(afterSave["translate.term_female"]).toBe("胸部");
+  await expect(page.locator("#cfg-translate-style")).toHaveValue("口语化，保留语气");
+
+  // 离开再进入设置页：摘要来自已落盘配置
+  await page.click('#nav .view-tab[data-view="dispatch"]');
+  await goView(page, "ccfg");
+  await tab(page, "subtitle").click();
+  await expect(page.locator("#cc-translate-summary")).toContainText("术语 2 条", { timeout: 10_000 });
+  await expect(page.locator("#cc-translate-summary")).toContainText("默认译词已设置（男、女）");
 });
 
 test("任务与性能：改并发保存 → client-config.json 落盘 → 重启后仍在", async ({ app, userData, page }) => {
