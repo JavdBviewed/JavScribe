@@ -426,6 +426,35 @@ def persist_sections(config_path: Path, profile: str, sections: dict[str, Any]) 
     tmp.replace(config_path)
 
 
+
+def _job_stem_for(job: "Job") -> str:
+    """结果文件名主名：优先上传时的原始视频名，其次真实影片/文件，回退任务 id。"""
+    name: Optional[str] = None
+    label = (job.label or "").strip()
+    if label and not label.startswith("文件夹扫描"):
+        cand = Path(label).name
+        if Path(cand).suffix:
+            name = cand
+    if name is None:
+        for t in job.files:
+            if t.path.suffix.lstrip(".").lower() in VIDEO_EXTS:
+                name = t.path.name
+                break
+    if name is None and job.files:
+        name = job.files[0].path.name
+    raw = Path(name or "result")
+    if raw.suffix.lower() == ".srt":
+        # 导入的 `foo.ja.srt` 落位为 `foo.zh.srt`，下载名同样不叠语言后缀
+        from .finalize import subtitle_stem
+
+        stem = subtitle_stem(raw)
+    else:
+        stem = raw.stem
+    if re.fullmatch(r"[0-9a-f]{40}", stem):
+        stem = job.id
+    return stem
+
+
 class _Handler(BaseHTTPRequestHandler):
     engine: "Engine"  # set by ProgressHTTP
     profile: str = ""
@@ -472,31 +501,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _job_stem(self, job: "Job") -> str:
         """结果文件名主名：优先上传时的原始视频名，其次真实影片/文件，回退任务 id。"""
-
-        name: Optional[str] = None
-        label = (job.label or "").strip()
-        if label and not label.startswith("文件夹扫描"):
-            cand = Path(label).name
-            if Path(cand).suffix:
-                name = cand
-        if name is None:
-            for t in job.files:
-                if t.path.suffix.lstrip(".").lower() in VIDEO_EXTS:
-                    name = t.path.name
-                    break
-        if name is None and job.files:
-            name = job.files[0].path.name
-        raw = Path(name or "result")
-        if raw.suffix.lower() == ".srt":
-            # 导入的 `foo.ja.srt` 落位为 `foo.zh.srt`，下载名同样不叠语言后缀
-            from .finalize import subtitle_stem
-
-            stem = subtitle_stem(raw)
-        else:
-            stem = raw.stem
-        if re.fullmatch(r"[0-9a-f]{40}", stem):
-            stem = job.id
-        return stem
+        return _job_stem_for(job)
 
     def _result_disposition(self, job: "Job") -> str:
         """Content-Disposition with the source-video name (not the task id).
@@ -517,7 +522,7 @@ class _Handler(BaseHTTPRequestHandler):
                 lang = str(fn() or "zh")
             else:
                 lang = str((self.engine.cfg.get("subtitle") or {}).get("lang_tag") or "zh")
-        stem = self._job_stem(job)
+        stem = _job_stem_for(job)
         base = f"{stem}.{lang}.srt" if lang not in ("", "none") else f"{stem}.srt"
         ascii_stem = base if base.isascii() else f"{job.id}.srt"
         quoted = urllib.parse.quote(base)
@@ -554,7 +559,7 @@ class _Handler(BaseHTTPRequestHandler):
             suffix = "ja"
         else:
             suffix = lang_tag if lang_tag not in ("", "none") else ""
-        stem = self._job_stem(job)
+        stem = _job_stem_for(job)
         base = f"{stem}.{suffix}.srt" if suffix else f"{stem}.srt"
         ascii_base = base if base.isascii() else (
             f"{job.id}.{suffix}.srt" if suffix else f"{job.id}.srt"
