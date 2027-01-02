@@ -45,7 +45,7 @@ pnpm build:release:win    # 或 build:release:linux（内部已包含 build:core
 
 ## 版本与分支
 
-- 当前版本 `0.4.0`，`package.json`、`pyproject.toml`、`src/jav_scribe/__init__.py` 三处对齐（`pnpm check:version`）。
+- 当前版本 `0.4.1`，`package.json`、`pyproject.toml`、`src/jav_scribe/__init__.py` 三处对齐（`pnpm check:version`）。
 - `main`：单体桌面版；`archive/pre-monolith`：改造前（服务端 + 客户端双形态）的存档。
 
 ## 致谢与许可
