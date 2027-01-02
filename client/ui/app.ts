@@ -4,7 +4,7 @@
 
 import type { Transport } from "../core/transport";
 import { LOCAL_SUB_PATTERNS, SRT_SUFFIX, VIDEO_EXTS } from "../core/constants";
-import type { BatchRecord, BulkResult, ClientConfig, ConfigItem, Engine, EngineMetrics, JobRow, JobSummary, MetricsResponse, ProviderInfo, ProvidersPayload, ReadinessPayload, RolesConfig, ScanItem, ScanResult, ScanTaskSnapshot, ServeRelease, UpdateInfo, UploadStatus } from "../core/types";
+import type { BatchRecord, BulkResult, ClientConfig, ConfigItem, Engine, EngineMetrics, JobRow, JobSummary, MetricsResponse, ProviderInfo, ProvidersPayload, ReadinessPayload, RolesConfig, ScanItem, ScanResult, ScanTaskSnapshot, ServeRelease, StorageUsage, UpdateInfo, UploadStatus } from "../core/types";
 import type { AudioCacheHit, JavDesktop, LocalServeState, UpdateSettings, UpdateState, WatchCandidate, WatchState } from "../core/desktop-bridge";
 import type { FolderFile, FolderVideo, PlatformAdapter, WriteBackInfo } from "../core/platform";
 import type { JavExtractAPI } from "../core/extract-types";
@@ -7448,6 +7448,14 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     if (engineName) {
       try { cfgItems = await t.getConfig(engineName); } catch { cfgItems = []; }
     }
+    // 本机占用（设置 → 存储与清理）：从本地核心 /storage/usage 读取
+    let usage: StorageUsage | null = null;
+    let usageErr = "";
+    if (!engineName) usageErr = "本地核心尚未启动，无法读取本机占用";
+    else if (!t.getStorageUsage) usageErr = "本地核心版本过旧，不支持本机占用查询";
+    else {
+      try { usage = await t.getStorageUsage(engineName); } catch (e) { usageErr = (e as Error).message; }
+    }
     let prov: ProvidersPayload | null = null;
     let provErr = "";
     if (!engineName) provErr = "本地核心尚未启动，模型配置暂不可用";
@@ -7481,7 +7489,10 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       "transcribe.concurrency", "transcribe.timeout_s",
       "transcribe.chunk_target_s", "transcribe.language", "transcribe.prompt",
     ]);
-    const storageItems = pickPaths(["storage.retention_days", "translate.cache_enabled"]);
+    // 设计稿顺序：先缓存保留天数，再复用中文翻译缓存
+    const storageItems = ["storage.retention_days", "translate.cache_enabled"]
+      .map((p) => cfgItems.find((it) => it.path === p))
+      .filter((it): it is ConfigItem => !!it);
     const SUB_ADVANCED = new Set([
       "subtitle.lang_tag", "subtitle.skip_if_exists", "subtitle.overwrite",
       "subtitle.embedded_langs", "subtitle.marker",
@@ -7528,6 +7539,59 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
         </div>
       </div>`;
     };
+
+    // 占用字节格式化（与设计稿一致：GB 保留 1 位小数）
+    const fmtBytes = (n: number): string => {
+      if (!Number.isFinite(n) || n <= 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      let v = n;
+      let i = 0;
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+      const rounded = i === 0 ? Math.round(v) : Math.round(v * 10) / 10;
+      return `${rounded} ${units[i]}`;
+    };
+    const storageRowsHtml = (u: StorageUsage): string =>
+      u.categories.map((c) =>
+        `<div class="storage-usage-row" data-storage-key="${esc(c.key)}">` +
+        `<span class="storage-usage-k">${esc(c.label)}</span>` +
+        `<span class="storage-usage-v mono">${esc(fmtBytes(c.bytes))}</span></div>`).join("") +
+      `<div class="storage-usage-row total"><span class="storage-usage-k">合计</span>` +
+      `<span class="storage-usage-v mono">${esc(fmtBytes(u.total_bytes))}</span></div>`;
+    const archOpener = (window as unknown as {
+      javDesktop?: { openPath?: (p: string) => Promise<{ ok: boolean; error?: string }> };
+    }).javDesktop?.openPath;
+    const canOpenArchive = platform.kind === "desktop" && typeof archOpener === "function" && !!usage?.archive_dir;
+    const storageUsageHtml = usage
+      ? `<div class="storage-usage" id="storage-usage">${storageRowsHtml(usage)}</div>`
+      : `<div class="set-note err" id="storage-usage-error"><div class="set-note-title">无法读取本机占用</div>${esc(usageErr || "本地核心不可用")}</div>`;
+    let storageHtml = `
+    <section class="cfg-sec cc-card" data-sec="storage-usage">
+      <h4 class="cfg-sec-title">本机占用<span class="cfg-sec-desc">只统计 JavScribe 自己的目录</span></h4>
+      <div class="cfg-sec-body">
+        ${storageUsageHtml}
+        <div class="storage-actions">
+          <button type="button" class="btn" id="storage-clean-cache">清理缓存</button>
+          <button type="button" class="btn" id="storage-clean-history">清理历史…</button>
+          ${canOpenArchive ? '<button type="button" class="btn" id="storage-open-archive">打开归档目录</button>' : ""}
+        </div>
+      </div>
+      <div class="cfg-foot">
+        <span class="cfg-foot-note">运行中 / 排队任务使用的文件会自动跳过；已写回影片的字幕不受影响。</span>
+      </div>
+    </section>`;
+    storageHtml += storageItems.length
+      ? `<div data-cfg-pane="storage">
+          <section class="cfg-sec" data-sec="storage">
+            <h4 class="cfg-sec-title">缓存与历史</h4>
+            <div class="cfg-sec-body">${storageItems.map(configFieldHtml).join("")}</div>
+          </section>
+          <div class="cfg-foot">
+            <span class="cfg-foot-note">保存后对新提交的任务生效</span>
+            <span class="cfg-dirty muted small" data-dirty="storage">无改动</span>
+            <span class="cfg-foot-actions"><button type="button" class="btn btn-primary cfg-pane-save" data-save="storage" hidden>保存设置</button></span>
+          </div>
+        </div>`
+      : '<div data-cfg-pane="storage"><div class="muted small">当前本地核心没有这些设置项。</div></div>';
 
     // ---------- 模型：当前用途 + 供应商列表 ----------
     const roleLabel: Record<string, string> = { transcription: "日语转写", translation: "中文翻译", proofread: "中文校对" };
@@ -7715,7 +7779,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     html += `<div class="cc-pane" data-pane="subtitle" hidden>${cfgPane("subtitle", subItems, SUB_ADVANCED, "转写语言、语言标签、内嵌语言、字幕指纹")}</div>`;
     html += `<div class="cc-pane" data-pane="files" hidden>${filesHtml}</div>`;
     html += `<div class="cc-pane" data-pane="perf" hidden>${perfHtml}</div>`;
-    html += `<div class="cc-pane" data-pane="storage" hidden>${cfgPane("storage", storageItems)}</div>`;
+    html += `<div class="cc-pane" data-pane="storage" hidden>${storageHtml}</div>`;
     html += `<div class="cc-pane" data-pane="update" hidden>${updateHtml}</div>`;
     body.innerHTML = html;
 
@@ -7807,6 +7871,68 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     bindCfgPane("subtitle", subItems);
     bindCfgPane("perf", perfItems);
     bindCfgPane("storage", storageItems);
+
+    // ---------- 存储与清理：占用刷新 + 清理 / 打开归档目录 ----------
+    const refreshStorageUsage = async (): Promise<void> => {
+      if (!engineName || !t.getStorageUsage) return;
+      try {
+        const u = await t.getStorageUsage(engineName);
+        usage = u;
+        const box = body.querySelector<HTMLElement>("#storage-usage");
+        if (box) box.innerHTML = storageRowsHtml(u);
+      } catch { /* 刷新失败保留旧数据 */ }
+    };
+    const storageBtns = [
+      body.querySelector<HTMLButtonElement>("#storage-clean-cache"),
+      body.querySelector<HTMLButtonElement>("#storage-clean-history"),
+      body.querySelector<HTMLButtonElement>("#storage-open-archive"),
+    ].filter((b): b is HTMLButtonElement => !!b);
+    const setStorageBusy = (busy: boolean): void => { for (const b of storageBtns) b.disabled = busy; };
+    const runStorageCleanup = async (categories: string[], label: string): Promise<void> => {
+      if (!engineName || !t.cleanupStorage) { toast("本地核心不支持本机清理", "err"); return; }
+      setStorageBusy(true);
+      try {
+        const res = await t.cleanupStorage(engineName, categories);
+        toast(`已${label}：删除 ${res.deleted} 项，释放 ${fmtBytes(res.freed_bytes)}`, "ok");
+        await refreshStorageUsage();
+      } catch (e) {
+        toast(`${label}失败：${(e as Error).message}`, "err");
+      } finally {
+        setStorageBusy(false);
+      }
+    };
+    body.querySelector<HTMLButtonElement>("#storage-clean-cache")?.addEventListener("click", () => {
+      if (!window.confirm(
+        "清理日语识别缓存与中文翻译缓存？\n\n" +
+        "· 清空后之后的任务需要重新识别 / 翻译一次\n" +
+        "· 正在运行或排队任务使用的文件会自动跳过\n" +
+        "· 已写回影片的字幕与任务归档不受影响",
+      )) return;
+      void runStorageCleanup(["asr_cache", "translation_cache"], "清理缓存");
+    });
+    body.querySelector<HTMLButtonElement>("#storage-clean-history")?.addEventListener("click", () => {
+      if (!window.confirm(
+        "清理任务归档与临时文件 / 旧日志？\n\n" +
+        "· 已结束任务的归档（原文 / 译文 / 各模式字幕）删除后不能换模式导出或重译\n" +
+        "· 运行中 / 排队任务使用的文件会自动跳过\n" +
+        "· 已写回影片的字幕不受影响",
+      )) return;
+      void runStorageCleanup(["archive", "temp"], "清理历史");
+    });
+    body.querySelector<HTMLButtonElement>("#storage-open-archive")?.addEventListener("click", async () => {
+      const opener = (window as unknown as {
+        javDesktop?: { openPath?: (p: string) => Promise<{ ok: boolean; error?: string }> };
+      }).javDesktop?.openPath;
+      const dir = usage?.archive_dir || "";
+      if (!opener || !dir) { toast("当前环境无法打开归档目录", "err"); return; }
+      try {
+        const r = await opener(dir);
+        if (r.ok) toast("已打开归档目录", "ok");
+        else toast(`打开归档目录失败：${r.error || "未知错误"}`, "err");
+      } catch (e) {
+        toast(`打开归档目录失败：${(e as Error).message}`, "err");
+      }
+    });
 
     // ---------- 模型页交互 ----------
     const openProviderModal = (p: ProviderInfo | null): void => {

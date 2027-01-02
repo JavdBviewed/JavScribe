@@ -299,6 +299,48 @@ export interface ConfigItem {
   hint?: string;
 }
 
+/** 本机占用分类键（GET /storage/usage；设置 → 存储与清理） */
+export type StorageCategoryKey = "asr_cache" | "translation_cache" | "archive" | "temp";
+
+/** 单个本机占用分类：字节数 + 条目数（识别/翻译缓存为表内容字节，归档/临时为文件字节） */
+export interface StorageCategoryUsage {
+  key: StorageCategoryKey;
+  label: string;
+  bytes: number;
+  items: number;
+  path: string;
+}
+
+/** GET /storage/usage：本机占用分类统计 */
+export interface StorageUsage {
+  ok: boolean;
+  data_dir: string;
+  inbox_dir: string;
+  archive_dir: string;
+  cache_db: string;
+  total_bytes: number;
+  categories: StorageCategoryUsage[];
+}
+
+/** POST /storage/cleanup：单个分类的清理结果 */
+export interface StorageCleanupCategoryResult {
+  key: StorageCategoryKey;
+  label: string;
+  freed_bytes: number;
+  deleted: number;
+  skipped: number;
+}
+
+/** POST /storage/cleanup：清理结果（释放空间 / 删除数 / 跳过受保护项） */
+export interface StorageCleanupResult {
+  ok: boolean;
+  categories: StorageCleanupCategoryResult[];
+  freed_bytes: number;
+  deleted: number;
+  skipped: number;
+  usage?: StorageUsage;
+}
+
 /** 目录扫描命中的单个文件 */
 export interface ScanItem {
   path: string;

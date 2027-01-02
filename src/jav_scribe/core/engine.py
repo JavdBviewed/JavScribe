@@ -139,6 +139,11 @@ class Engine:
         return "provider"
 
     @property
+    def data_dir(self) -> Optional[Path]:
+        """任务历史 / 归档 / 缓存所在的数据目录（None = 使用 ~/.jav_scribe）。"""
+        return self._data_dir
+
+    @property
     def concurrency(self) -> int:
         """转写并发度（同时进行的转写任务数），1~4。"""
         try:
