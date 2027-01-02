@@ -20,6 +20,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
+import * as nodeNet from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -160,20 +161,36 @@ function parseEnginesEnv(value: string): Array<[string, string]> {
   return out;
 }
 
-interface EngineEntry { name: string; url: string; api_key: string; /** 参与自动均衡（desktop 客户端侧持久化；缺省=参与） */ enabled?: boolean; }
+const LS_ENGINE_NAME = "本地核心";
+const LEGACY_BACKUP_FILE = "engines.legacy.json";
+
+interface EngineEntry {
+  name: string;
+  url: string;
+  api_key: string;
+  /** 参与自动均衡（desktop 客户端侧持久化；缺省=参与） */
+  enabled?: boolean;
+  /** 运行期来源：local=客户端拉起的本地核心；env=JAVSCRIBE_ENGINES 显式指定；user=手动登记 */
+  origin?: "local" | "env" | "user";
+  /** 是否参与自动派发/健康统计（仅本地核心与 env 显式指定的测试覆盖） */
+  primary?: boolean;
+}
 
 class EngineStore {
   private _path: string;
+  private _legacyPath: string;
   private _engines = new Map<string, EngineEntry>();
+  private _fileEntries: EngineEntry[] = [];
 
   constructor(dataDir: string) {
     this._path = path.join(dataDir, "engines.json");
+    this._legacyPath = path.join(dataDir, LEGACY_BACKUP_FILE);
     this._load();
-    for (const [name, url] of parseEnginesEnv(process.env.JAVSCRIBE_ENGINES || "")) {
-      this._upsert(name, url, null); // api_key=null: 保留已登记的 key
-    }
+    this._applyEnv();
+    this._migrateLegacy();
   }
 
+  /** 读取磁盘登记表：先暂存不生效，生效入口只有 env 显式指定与本地核心 */
   private _load(): void {
     let raw: string;
     try {
@@ -187,28 +204,90 @@ class EngineStore {
     } catch {
       return; // 损坏的登记表：空表起步，不崩溃
     }
-    for (const e of data.engines || []) {
+    for (const e of Array.isArray(data.engines) ? data.engines : []) {
+      if (!e || typeof e !== "object") continue;
       const name = typeof e.name === "string" ? e.name : "";
       const url = typeof e.url === "string" ? e.url : "";
       if (name && isUrl(url)) {
-        this._upsert(name, normUrl(url), typeof e.api_key === "string" ? e.api_key : "");
-        if (typeof e.enabled === "boolean") this._engines.get(name)!.enabled = e.enabled;
+        const entry: EngineEntry = {
+          name: name.trim(),
+          url: normUrl(url),
+          api_key: typeof e.api_key === "string" ? e.api_key : "",
+        };
+        if (typeof e.enabled === "boolean") entry.enabled = e.enabled;
+        this._fileEntries.push(entry);
       }
     }
+  }
+
+  /** JAVSCRIBE_ENGINES 显式指定（e2e/dev 覆盖）：只有这些名字进入本次运行，保留同名已存 Key */
+  private _applyEnv(): void {
+    for (const [name, url] of parseEnginesEnv(process.env.JAVSCRIBE_ENGINES || "")) {
+      const stored = this._fileEntries.find((e) => e.name === name);
+      const entry = this._upsert(name, url, stored && stored.api_key ? stored.api_key : "", "env");
+      entry.primary = true;
+      if (stored && typeof stored.enabled === "boolean") entry.enabled = stored.enabled;
+    }
+  }
+
+  /** 旧 engines.json 的远端服务迁到备份文件并移出活动登记表（不参与派发/健康统计） */
+  private _migrateLegacy(): void {
+    if (!this._fileEntries.length) return;
+    const activeNames = new Set(this._engines.keys());
+    const legacy = this._fileEntries.filter((e) => !activeNames.has(e.name));
+    if (legacy.length) this._appendLegacy(legacy);
+    if (this._fileEntries.some((e) => !activeNames.has(e.name))) this._save();
+  }
+
+  private _appendLegacy(entries: EngineEntry[]): void {
+    const merged = new Map<string, EngineEntry>();
+    try {
+      const raw = JSON.parse(fs.readFileSync(this._legacyPath, "utf-8")) as { engines?: Array<Partial<EngineEntry>> };
+      for (const e of Array.isArray(raw.engines) ? raw.engines : []) {
+        if (!e || typeof e.name !== "string" || typeof e.url !== "string" || !isUrl(e.url)) continue;
+        const entry: EngineEntry = {
+          name: e.name.trim(),
+          url: normUrl(e.url),
+          api_key: typeof e.api_key === "string" ? e.api_key : "",
+        };
+        if (typeof e.enabled === "boolean") entry.enabled = e.enabled;
+        merged.set(entry.name, entry);
+      }
+    } catch { /* 备份损坏/不存在：按空备份重写 */ }
+    for (const e of entries) merged.set(e.name, e);
+    try {
+      fs.mkdirSync(path.dirname(this._legacyPath), { recursive: true });
+      const tmp = this._legacyPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({ engines: [...merged.values()] }, null, 1), { encoding: "utf-8", mode: 0o600 });
+      try { fs.chmodSync(tmp, 0o600); } catch { /* 权限设置失败不阻塞迁移 */ }
+      fs.renameSync(tmp, this._legacyPath);
+    } catch { /* 备份失败不阻塞启动 */ }
   }
 
   private _save(): void {
     fs.mkdirSync(path.dirname(this._path), { recursive: true });
     const tmp = this._path + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify({ engines: [...this._engines.values()] }, null, 1), "utf-8");
+    // origin/primary 是运行期状态，不落盘
+    const out = [...this._engines.values()].map((e) => ({
+      name: e.name,
+      url: e.url,
+      api_key: e.api_key,
+      ...(typeof e.enabled === "boolean" ? { enabled: e.enabled } : {}),
+    }));
+    fs.writeFileSync(tmp, JSON.stringify({ engines: out }, null, 1), { encoding: "utf-8", mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch { /* 忽略 */ }
     fs.renameSync(tmp, this._path);
   }
 
-  private _upsert(name: string, url: string, apiKey: string | null): EngineEntry {
+  private _upsert(name: string, url: string, apiKey: string | null, origin?: EngineEntry["origin"]): EngineEntry {
+    const prev = this._engines.get(name);
     const entry: EngineEntry = {
       name,
       url: normUrl(url),
-      api_key: apiKey === null ? (this._engines.get(name)?.api_key ?? "") : apiKey.trim(),
+      api_key: apiKey === null ? (prev?.api_key ?? "") : apiKey.trim(),
+      ...(prev && typeof prev.enabled === "boolean" ? { enabled: prev.enabled } : {}),
+      origin: origin ?? prev?.origin ?? "user",
+      primary: origin === "local" || origin === "env" || (origin === undefined && prev?.primary === true),
     };
     this._engines.set(name, entry);
     return entry;
@@ -222,11 +301,12 @@ class EngineStore {
     name = (name || "").trim();
     url = (url || "").trim();
     if (!name || !isUrl(url)) return null;
+    if (name === LS_ENGINE_NAME) return null; // 本地核心由客户端管理，不接受手动登记
     const existing = this._engines.get(name);
     if (existing && existing.url !== normUrl(url)) return null;
-    this._upsert(name, url, apiKey || "");
+    this._upsert(name, url, apiKey || "", "user");
     this._save();
-    return this._engines.get(name)!;
+    return this._engines.get(name) ?? null;
   }
 
   /** 更新（改名/改址/改 key）：成功返回 entry；旧名不存在 / 新名称或地址非法 / 新名已被占用 → null；
@@ -239,8 +319,8 @@ class EngineStore {
     if (!e) return null;
     if (!name || !isUrl(url)) return null;
     if (name !== oldName && this._engines.has(name)) return null;
-    const entry = this._upsert(name, url, apiKey);
-    entry.enabled = e.enabled; // _upsert 是整条覆盖，回写保留的均衡态
+    const entry = this._upsert(name, url, apiKey, e.origin ?? "user");
+    if (typeof e.enabled === "boolean") entry.enabled = e.enabled; // 保留均衡态
     if (name !== oldName) this._engines.delete(oldName);
     this._save();
     return entry;
@@ -262,12 +342,12 @@ class EngineStore {
     return e;
   }
 
-  /** 幂等登记（本地服务端集成用）：不存在才创建，存在（用户改过 URL/Key）一律保留 */
-  ensure(name: string, url: string): void {
-    if (!this._engines.has(name) && isUrl(url)) {
-      this._upsert(name, url, "");
-      this._save();
-    }
+  /** 登记当前客户端拉起的本地核心（端口/令牌每次启动都变，URL 必须跟着更新） */
+  ensureLocal(url: string): void {
+    if (!isUrl(url)) return;
+    const entry = this._upsert(LS_ENGINE_NAME, url, "", "local");
+    entry.primary = true;
+    this._save();
   }
 
   /** 幂等：不存在也正常返回 */
@@ -287,6 +367,23 @@ interface HttpOpts {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  /** 是否自动附带本地核心令牌（默认 true；握手探测老服务时显式关闭） */
+  localAuth?: boolean;
+}
+
+const LOCAL_TOKEN_HEADER = "X-JavScribe-Token";
+let lsToken = "";
+let lsLocalUrl = "";
+
+/** 仅当目标 origin 与本次拉起的本地核心一致时附带令牌，避免凭据发往其它地址 */
+function addLocalCoreAuth(u: URL, headers: Record<string, string>): Record<string, string> {
+  if (!lsToken || !lsLocalUrl) return headers;
+  try {
+    if (u.origin === new URL(lsLocalUrl).origin) {
+      return { ...headers, [LOCAL_TOKEN_HEADER]: lsToken };
+    }
+  } catch { /* URL 解析失败：不附带 */ }
+  return headers;
 }
 
 function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): Promise<{ status: number; data: T }> {
@@ -301,7 +398,8 @@ function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): Promise<{ stat
     const lib = u.protocol === "https:" ? https : http;
     // 显式 Content-Length：不带时 Node http 自动改 chunked 编码，serve（http.server）
     // 不自动解 chunked → 一切带体 POST 会被 400「bad body size」误杀
-    const headers: Record<string, string> = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    let headers: Record<string, string> = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    if (opts.localAuth !== false) headers = addLocalCoreAuth(u, headers);
     if (opts.body) headers["Content-Length"] = String(Buffer.byteLength(opts.body, "utf-8"));
     const req = lib.request(
       u,
@@ -342,7 +440,8 @@ function httpRaw(url: string, timeoutMs = 30000): Promise<{ status: number; buf:
       return;
     }
     const lib = u.protocol === "https:" ? https : http;
-    const req = lib.request(u, { method: "GET", timeout: timeoutMs }, (res) => {
+    const headers = addLocalCoreAuth(u, {});
+    const req = lib.request(u, { method: "GET", headers, timeout: timeoutMs }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode || 0, buf: Buffer.concat(chunks) }));
@@ -373,15 +472,16 @@ function httpPutBytes(
       return;
     }
     const lib = u.protocol === "https:" ? https : http;
+    const headersOut = addLocalCoreAuth(u, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(totalBytes),
+      ...headers,
+    });
     const req = lib.request(
       u,
       {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Length": String(totalBytes),
-          ...headers,
-        },
+        headers: headersOut,
         timeout: 10 * 60 * 1000, // 大文件慢网：空闲 10 分钟才断
       },
       (res) => {
@@ -478,10 +578,13 @@ function sha1File(p: string): Promise<string> {
 const sha1Hex = (buf: Buffer): string => crypto.createHash("sha1").update(buf).digest("hex");
 
 async function requestStatus(entry: EngineEntry, token: string): Promise<{ status: "accepted" | "lost" | "uncertain" | "unsupported"; jobId?: string }> {
-  if (!entry.api_key) return { status: "unsupported" };
+  // 本地核心用访问令牌鉴权（没有 api_key）；其它无 Key 的旧服务保持不支持
+  if (!entry.api_key && entry.origin !== "local") return { status: "unsupported" };
+  const headers: Record<string, string> = {};
+  if (entry.api_key) headers["X-Api-Key"] = entry.api_key;
   const r = await httpJson<{ status?: string; job_id?: string }>(
     `${entry.url}/requests/${encodeURIComponent(token)}`,
-    { headers: { "X-Api-Key": entry.api_key }, timeoutMs: 10000 },
+    { headers, timeoutMs: 10000 },
   );
   if (r.status === 200 && ["accepted", "lost", "uncertain"].includes(r.data?.status || "")) {
     return { status: r.data.status as "accepted" | "lost" | "uncertain", jobId: r.data.job_id || undefined };
@@ -550,6 +653,8 @@ interface EngineInfo {
   name: string;
   url: string;
   online: boolean;
+  /** 参与自动派发/健康统计（本地核心或 env 显式指定的测试覆盖） */
+  primary: boolean;
   has_key: boolean;
   version: string | null;
   device: string | null;
@@ -572,11 +677,26 @@ const TTL_MS = 3000;
 /** 0.2.48 健康采样宽限期：引擎名 -> 连续失败次数（成功归零；服务删除时随快照剪枝） */
 const failStreak = new Map<string, number>();
 
+/** 是否参与自动派发/健康统计：仅本地核心与 JAVSCRIBE_ENGINES 显式指定的测试覆盖 */
+function engineEntryPrimary(entry: EngineEntry): boolean {
+  if (entry.primary !== true) return false;
+  if (entry.origin !== "local") return true;
+  return entry.name === LS_ENGINE_NAME && lsLocalUrl !== "" && normUrl(entry.url) === normUrl(lsLocalUrl);
+}
+
 async function refreshOne(entry: EngineEntry): Promise<EngineInfo> {
   const prev = lastSnap?.engines.find((e) => e.name === entry.name);
   try {
     const h = await httpJson<any>(entry.url + "/health", { timeoutMs: 5000 });
     if (h.status !== 200 || !h.data || h.data.ok !== true) throw new Error("health not ok");
+    // 本地核心身份/版本握手：端口上若是旧服务或别的程序，拒绝当作本地核心使用
+    if (entry.name === LS_ENGINE_NAME && (
+      h.data.app !== "JavScribe"
+      || String(h.data.version || "") !== app.getVersion()
+      || h.data.local_core !== true
+    )) {
+      throw new Error("本地核心身份/版本不匹配，已拒绝连接");
+    }
     let details: any[] = [];
     // 优先单次 /jobs?detail=1（serve 0.2.10+：摘要+files 一次拉齐，800+ 任务免逐 job 明细洪水）；
     // 200 数组且每项含 files → 单飞路径收工。否则（404/老格式/请求失败）→ 回退现有逐 job 明细行为
@@ -604,6 +724,7 @@ async function refreshOne(entry: EngineEntry): Promise<EngineInfo> {
       name: entry.name,
       url: entry.url,
       online: true,
+      primary: engineEntryPrimary(entry),
       has_key: !!entry.api_key,
       version: String(h.data.version || ""),
       device: String(h.data.device || ""),
@@ -634,6 +755,7 @@ async function refreshOne(entry: EngineEntry): Promise<EngineInfo> {
       name: entry.name,
       url: entry.url,
       online: grace,
+      primary: engineEntryPrimary(entry),
       has_key: !!entry.api_key,
       version: prev?.version ?? null,
       device: prev?.device ?? null,
@@ -1411,14 +1533,15 @@ function registerIpc(): void {
       switch (args?.method) {
         case "getHealth": {
           const s = await refresh();
+          const primary = s.engines.filter((e) => e.primary);
           return {
             ok: true,
             data: {
               ok: true,
               app: "JavScribe Client",
               version: app.getVersion(),
-              engines: s.engines.length,
-              online: s.engines.filter((e) => e.online).length,
+              engines: primary.length,
+              online: primary.filter((e) => e.online).length,
             },
           };
         }
@@ -4046,24 +4169,22 @@ async function jobsSummaryAll(): Promise<unknown> {
 }
 
 // ---------------------------------------------------------------------------
-// 本地服务端集成（仅 desktop 形态）：客户端同目录的服务程序自动拉起
-//   - 检测：打包态 → exe 同目录找 JavScribeServe.exe (win) / jav-scribe-serve (linux)；
+// 本地核心集成（仅 desktop 形态）：客户端同目录的核心程序自动拉起
+//   - 检测：打包态 → exe 同目录找 JavScribeCore.exe / jav-scribe-core（兼容旧名）；
 //     dev/测试态 → env JAVSCRIBE_LOCAL_SERVE_CMD 覆盖为可执行文件路径
-//   - 端口：env JAVSCRIBE_LOCAL_SERVE_PORT（默认 8300）
-//   - 流程：GET /health 探活（1.5s）→ 在线则直接登记；
-//     离线则 spawn detached 拉起 → 轮询 /health（~20s 上限）
-//   - 引擎登记固定名「本地服务端」：已存在同名条目（用户改过 URL/Key）一律保留
+//   - 端口：默认由系统分配随机可用端口；env JAVSCRIBE_LOCAL_SERVE_PORT 仅供测试固定端口
+//   - 令牌：每次启动随机生成，经 env JAVSCRIBE_LOCAL_TOKEN 传给核心；main 仅对本机核心 origin 附带
+//   - 握手：启动前 GET /local/identity 校验 app/version/local_core/api；端口上已有旧服务或
+//     身份/版本不匹配时不得复用，改用随机端口拉起自己的核心
 //   - 生命周期：客户端拉起的实例随客户端退出而终止（杀进程树，覆盖 PyInstaller
-//     onefile 父子结构）；用户手动启动的实例（启动前已在线）不受影响，重启探活复用
+//     onefile 父子结构）；只有握手与令牌都通过的已有实例才复用，退出时不 kill
 // ---------------------------------------------------------------------------
 
-const LS_ENGINE_NAME = "本地核心";
 const LS_HEALTH_TIMEOUT_MS = 1500;
 const LS_START_TIMEOUT_MS = 20_000;
 const LS_POLL_MS = 500;
-const lsPort = Number(process.env.JAVSCRIBE_LOCAL_SERVE_PORT) > 0
-  ? Number(process.env.JAVSCRIBE_LOCAL_SERVE_PORT)
-  : 8300;
+const LS_APP_ID = "JavScribe";
+const LS_IDENTITY_API = 1;
 
 interface LocalServeState {
   /** 客户端同目录（或 env 覆盖）是否找到服务程序 */
@@ -4080,14 +4201,37 @@ interface LocalServeState {
 }
 
 let lsState: LocalServeState = {
-  detected: false, cmd: "", port: lsPort,
-  url: `http://127.0.0.1:${lsPort}`, running: false, starting: false, error: null,
+  detected: false, cmd: "", port: 0,
+  url: "", running: false, starting: false, error: null,
 };
 let lsEnsuring = false;
 let lsChild: ChildProcess | null = null;
 let lsSpawnedByUs = false;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** 测试固定端口：env JAVSCRIBE_LOCAL_SERVE_PORT（生产默认 0 → 随机可用端口） */
+function lsRequestedPort(): number {
+  const n = Number((process.env.JAVSCRIBE_LOCAL_SERVE_PORT || "").trim());
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : 0;
+}
+
+/** 让系统分配一个当前可用的回环端口（监听 0 后立即释放） */
+function lsPickFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = nodeNet.createServer();
+    srv.unref();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close(() => {
+        if (port > 0) resolve(port);
+        else reject(new Error("无法分配本地端口"));
+      });
+    });
+  });
+}
 
 /** 本地核心可执行文件路径：env 覆盖（e2e/dev）> 应用目录 > resources 目录 */
 function localServeExePath(): string {
@@ -4108,15 +4252,42 @@ function localServeExePath(): string {
   return "";
 }
 
-async function lsHealth(): Promise<boolean> {
+/** 握手：读取身份/版本/应用标识（不附带访问令牌，避免把本次令牌发给未验证的服务） */
+async function lsIdentity(port: number): Promise<{ reachable: boolean; compatible: boolean }> {
   try {
-    const { status, data } = await httpJson<{ ok?: boolean }>(
-      `http://127.0.0.1:${lsPort}/health`,
-      { timeoutMs: LS_HEALTH_TIMEOUT_MS },
+    const { status, data } = await httpJson<{
+      ok?: boolean; app?: string; version?: string; local_core?: boolean; api?: number;
+    }>(
+      `http://127.0.0.1:${port}/local/identity`,
+      { timeoutMs: LS_HEALTH_TIMEOUT_MS, localAuth: false },
     );
-    return status === 200 && (data as { ok?: boolean } | null)?.ok === true;
+    if (status !== 200 || !data || data.ok !== true) return { reachable: true, compatible: false };
+    const compatible = data.app === LS_APP_ID
+      && String(data.version || "") === app.getVersion()
+      && data.local_core === true
+      && Number(data.api) === LS_IDENTITY_API;
+    return { reachable: true, compatible };
   } catch {
-    return false;
+    return { reachable: false, compatible: false };
+  }
+}
+
+/** 用本次随机令牌探活，并校验身份/版本 */
+async function lsHealth(port: number, token: string): Promise<{ ok: boolean; compatible: boolean }> {
+  try {
+    const { status, data } = await httpJson<{
+      ok?: boolean; app?: string; version?: string; local_core?: boolean;
+    }>(
+      `http://127.0.0.1:${port}/health`,
+      { timeoutMs: LS_HEALTH_TIMEOUT_MS, headers: { [LOCAL_TOKEN_HEADER]: token } },
+    );
+    if (status !== 200 || !data || data.ok !== true) return { ok: false, compatible: false };
+    const compatible = data.app === LS_APP_ID
+      && String(data.version || "") === app.getVersion()
+      && data.local_core === true;
+    return { ok: true, compatible };
+  } catch {
+    return { ok: false, compatible: false };
   }
 }
 
@@ -4143,15 +4314,20 @@ function lsKillTree(pid: number, force: boolean): void {
 function lsSpawn(): void {
   try {
     // serve_launcher 约定：首参是 flag 时自动补 serve 子命令
-    const args = ["--port", String(lsPort)];
+    const args = ["--host", "127.0.0.1", "--port", String(lsState.port)];
+    const env = {
+      ...process.env,
+      JAVSCRIBE_LOCAL_TOKEN: lsToken,
+      JAVSCRIBE_CLIENT_VERSION: app.getVersion(),
+    };
     let child: ChildProcess;
     if (process.platform === "win32") {
       // 窗口态 exe 无控制台：日志由 serve_launcher 重定向到 ~/.jav_scribe/serve.log
-      child = spawn(lsState.cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+      child = spawn(lsState.cmd, args, { detached: true, stdio: "ignore", windowsHide: true, env });
     } else {
       // 冻结态 exe 自带日志重定向；dev/脚本形态落 userData/local-serve.log
       const log = fs.openSync(path.join(app.getPath("userData"), "local-serve.log"), "a");
-      child = spawn(lsState.cmd, args, { detached: true, stdio: ["ignore", log, log] });
+      child = spawn(lsState.cmd, args, { detached: true, stdio: ["ignore", log, log], env });
       // 父进程必须立刻 close：子进程已 dup 该 fd；留着会占住 libuv 句柄表，主进程事件循环永不排空
       fs.closeSync(log);
     }
@@ -4185,40 +4361,69 @@ async function ensureLocalServe(): Promise<void> {
   lsEnsuring = true;
   try {
     const cmd = localServeExePath();
+    lsToken = crypto.randomBytes(32).toString("hex"); // 每次启动随机访问令牌
+    let port = lsRequestedPort();
+    if (!port && cmd) port = await lsPickFreePort();
     lsState = {
       detected: !!cmd,
       cmd,
-      port: lsPort,
-      url: `http://127.0.0.1:${lsPort}`,
+      port,
+      url: port ? `http://127.0.0.1:${port}` : "",
       running: false,
       starting: false,
       error: null,
     };
+    lsLocalUrl = lsState.url;
     lsPushState();
-    if (!cmd) return;
-    if (await lsHealth()) {
-      // 已有实例在线（用户手动起过 / 上次客户端拉起后仍在跑）：直接复用，
-      // 客户端退出时不 kill（lsSpawnedByUs 保持 false）
-      lsState.running = true;
-    } else {
-      lsState.starting = true;
-      lsPushState();
-      lsSpawn();
-      const deadline = Date.now() + LS_START_TIMEOUT_MS;
-      for (;;) {
-        await sleep(LS_POLL_MS);
-        if (await lsHealth()) {
+    if (!cmd || !port) return;
+    // 与端口上已有服务握手：身份/版本/应用标识不匹配 → 绝不复用
+    const existing = await lsIdentity(port);
+    if (existing.reachable) {
+      if (existing.compatible) {
+        const h = await lsHealth(port, lsToken);
+        if (h.ok && h.compatible) {
+          // 同令牌可访问的匹配核心：复用（不拉起、退出不杀）
           lsState.running = true;
-          break;
+          lsPushState();
+          store.ensureLocal(lsState.url);
+          return;
         }
-        if (Date.now() > deadline) {
-          lsState.error = "拉起后 20s 仍未就绪——请查看日志或手动运行服务程序";
-          break;
-        }
+      }
+      console.warn(
+        `[local-serve] 端口 ${port} 上的服务身份/版本不匹配（或未共享访问令牌），改用随机端口启动本地核心`,
+      );
+      port = await lsPickFreePort();
+      lsState.port = port;
+      lsState.url = `http://127.0.0.1:${port}`;
+      lsLocalUrl = lsState.url;
+      lsPushState();
+    }
+    lsState.starting = true;
+    lsPushState();
+    lsSpawn();
+    const deadline = Date.now() + LS_START_TIMEOUT_MS;
+    for (;;) {
+      await sleep(LS_POLL_MS);
+      if (!lsChild) {
+        if (!lsState.error) lsState.error = "本地核心进程已退出——请查看日志";
+        break;
+      }
+      const h = await lsHealth(lsState.port, lsToken);
+      if (h.ok && h.compatible) {
+        lsState.running = true;
+        break;
+      }
+      if (h.ok && !h.compatible) {
+        lsState.error = "端口上的服务身份/版本不匹配，已拒绝复用";
+        break;
+      }
+      if (Date.now() > deadline) {
+        lsState.error = "拉起后 20s 仍未就绪——请查看日志或手动运行服务程序";
+        break;
       }
     }
     lsState.starting = false;
-    if (lsState.running) store.ensure(LS_ENGINE_NAME, lsState.url);
+    if (lsState.running) store.ensureLocal(lsState.url);
     lsPushState();
   } finally {
     lsEnsuring = false;

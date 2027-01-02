@@ -14,6 +14,8 @@ export interface Engine {
   name: string;
   url: string;
   online: boolean;
+  /** 参与自动派发/健康统计（本地核心，或 JAVSCRIBE_ENGINES 显式指定的测试覆盖） */
+  primary?: boolean;
   has_key?: boolean;
   version?: string | null;
   device?: string | null;

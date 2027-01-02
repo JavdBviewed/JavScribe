@@ -42,6 +42,8 @@ async function launch(userData: string): Promise<{ app: ElectronApp; page: impor
     env: {
       ...process.env,
       JAVSCRIBE_CLIENT_USERDATA: userData,
+      // 显式测试覆盖：旧 engines.json 的远端服务不再自动加载（生产只使用本地核心）
+      JAVSCRIBE_ENGINES: `mock=${MOCK}`,
       JAVSCRIBE_CLIENT_FRAMELESS: "1",
       BROWSER: "/bin/true", // 外链交 /bin/true 秒退（防 mime-helper 孤儿持 stdio）
     },

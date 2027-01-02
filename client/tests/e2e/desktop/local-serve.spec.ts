@@ -3,7 +3,8 @@
 //     与真实 exe 同款 `--port N` 调用约定），客户端 detached 拉起 → health 就绪 →
 //     登记「本地核心」引擎卡 + 状态行运行中
 //   B 未检测：dev 态 exe 同目录无服务程序 → 提示文案可见、不拉起、端口无监听
-//   C 已在线：端口已有实例 → 直接复用，不重复拉起（MOCK_COUNT_FILE 计数断言）
+//   C 已在线旧服务：端口已有旧实例 → 握手不匹配，不复用，改用随机端口拉起自己的核心
+//   D 已有同应用但版本/令牌不匹配：握手校验失败，拒绝复用，改用随机端口自启
 import { test as base, expect, _electron as electron } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -103,8 +104,23 @@ test("A 检测 + 自动拉起：本地核心运行中并登记在线", async ({ 
       const s = (window as unknown as { state?: { engines?: Array<{ name: string; online?: boolean }> } }).state;
       return !!s && (s.engines || []).some((e) => e.name === "本地核心" && e.online);
     }, null, { timeout: 30_000 });
-    const health = await (await page.request.get(`http://127.0.0.1:${PORT_A}/health`)).json();
-    expect(health.ok).toBe(true);
+    const ls = await page.evaluate(async () => {
+      return await (window as unknown as {
+        javDesktop: { localServe: { state(): Promise<{ running: boolean; port: number; url: string }> } };
+      }).javDesktop.localServe.state();
+    });
+    expect(ls.running).toBe(true);
+    expect(ls.port).toBe(PORT_A);
+    expect(ls.url).toBe(`http://127.0.0.1:${PORT_A}`);
+    // 无令牌直连本机核心必须被拒绝（main 进程带令牌访问，渲染层/外部网页拿不到令牌）
+    const denied = await page.request.get(`http://127.0.0.1:${PORT_A}/health`);
+    expect(denied.status()).toBe(401);
+    const deniedJobs = await page.request.get(`http://127.0.0.1:${PORT_A}/jobs`);
+    expect(deniedJobs.status()).toBe(401);
+    const wrong = await page.request.get(`http://127.0.0.1:${PORT_A}/health`, {
+      headers: { "X-JavScribe-Token": "wrong-token" },
+    });
+    expect(wrong.status()).toBe(401);
     expect(countLines(countFile)).toBe(1);
   } finally {
     await app.close().catch(() => {});
@@ -137,7 +153,7 @@ test("B 未检测：不拉起、端口无监听", async ({ userData }) => {
   }
 });
 
-test("C 已在线：复用既有实例、不重复拉起", async ({ userData }, testInfo) => {
+test("C 已在线旧服务：握手不匹配不复用，改用随机端口拉起自己的核心", async ({ userData }, testInfo) => {
   const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
   const wrapper = makeWrapper(countFile);
   const pre = spawn(process.execPath, [MOCK_SERVE, "--port", String(PORT_C)], {
@@ -161,17 +177,85 @@ test("C 已在线：复用既有实例、不重复拉起", async ({ userData }, 
     JAVSCRIBE_LOCAL_SERVE_CMD: wrapper,
     JAVSCRIBE_LOCAL_SERVE_PORT: String(PORT_C),
   });
+  let localPort = 0;
   try {
     const page = await app.firstWindow();
-    await page.waitForFunction(() => {
-      const s = (window as unknown as { state?: { engines?: Array<{ name: string; online?: boolean }> } }).state;
-      return !!s && (s.engines || []).some((e) => e.name === "本地核心" && e.online);
-    }, null, { timeout: 30_000 });
-    // 计数文件只有预启动的 1 行 → 客户端没有重复 spawn
-    expect(countLines(countFile)).toBe(1);
+    await waitForLocalEngine(page);
+    const ls = await page.evaluate(async () => {
+      return await (window as unknown as {
+        javDesktop: { localServe: { state(): Promise<{ running: boolean; port: number; url: string }> } };
+      }).javDesktop.localServe.state();
+    });
+    localPort = ls.port;
+    expect(ls.running).toBe(true);
+    expect(ls.port).not.toBe(PORT_C); // 不复用旧端口实例
+    expect(ls.port).toBeGreaterThan(0);
+    // 预启动的旧 mock（没有 /local/identity 握手端点）+ 客户端新拉起的核心 = 2 行
+    expect(countLines(countFile)).toBe(2);
+    const oldIdentity = await page.request.get(`http://127.0.0.1:${PORT_C}/local/identity`);
+    expect(oldIdentity.status()).toBe(404);
+    // 旧服务保持原样（未被客户端复用/改写/杀掉）
+    const oldHealth = await page.request.get(`http://127.0.0.1:${PORT_C}/health`);
+    expect(oldHealth.ok()).toBe(true);
   } finally {
     await app.close().catch(() => {});
     killPort(PORT_C);
+    if (localPort) killPort(localPort);
+    try { pre.kill("SIGKILL"); } catch { /* 已退出 */ }
+  }
+});
+
+test("D 已有同应用但版本/令牌不匹配：握手校验失败，改用随机端口自启", async ({ userData }, testInfo) => {
+  const countFile = join(tmpdir(), `ls-count-${testInfo.workerIndex}-${Date.now()}.txt`);
+  const wrapper = makeWrapper(countFile);
+  const OLD_TOKEN = "old-core-token";
+  const pre = spawn(process.execPath, [MOCK_SERVE, "--port", String(8398)], {
+    env: {
+      ...process.env,
+      MOCK_COUNT_FILE: countFile,
+      JAVSCRIBE_LOCAL_TOKEN: OLD_TOKEN,
+      JAVSCRIBE_CLIENT_VERSION: "0.0.1",
+    },
+    stdio: "ignore",
+  });
+  pre.unref();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t0 = Date.now();
+      const poll = async () => {
+        try {
+          const r = await fetch("http://127.0.0.1:8398/health", { headers: { "X-JavScribe-Token": OLD_TOKEN } });
+          if (r.ok) return resolve();
+        } catch { /* 未就绪 */ }
+        if (Date.now() - t0 > 10_000) return reject(new Error("预启动 mock 未就绪"));
+        setTimeout(poll, 100);
+      };
+      void poll();
+    });
+    const app = await launchLS(userData, {
+      JAVSCRIBE_LOCAL_SERVE_CMD: wrapper,
+      JAVSCRIBE_LOCAL_SERVE_PORT: "8398",
+    });
+    let localPort = 0;
+    try {
+      const page = await app.firstWindow();
+      await waitForLocalEngine(page);
+      const ls = await page.evaluate(async () => {
+        return await (window as unknown as {
+          javDesktop: { localServe: { state(): Promise<{ running: boolean; port: number }> } };
+        }).javDesktop.localServe.state();
+      });
+      localPort = ls.port;
+      expect(ls.running).toBe(true);
+      expect(ls.port).not.toBe(8398);
+      expect(countLines(countFile)).toBe(2);
+    } finally {
+      await app.close().catch(() => {});
+      killPort(8398);
+      if (localPort) killPort(localPort);
+      try { pre.kill("SIGKILL"); } catch { /* 已退出 */ }
+    }
+  } finally {
     try { pre.kill("SIGKILL"); } catch { /* 已退出 */ }
   }
 });

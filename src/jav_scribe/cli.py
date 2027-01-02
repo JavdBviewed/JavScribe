@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -134,8 +135,20 @@ def cmd_serve(args) -> int:
     cfg, profile = load_config(args.config, args.profile)
     engine = _make_engine(args, cfg, profile)
     prog = cfg.get("progress", {})
-    host = args.host or prog.get("host", "127.0.0.1")
+    desired_host = args.host or prog.get("host", "127.0.0.1")
+    host = "127.0.0.1"  # 本地核心只监听回环地址，避免局域网/网页直连
+    if str(desired_host) != host:
+        _log(f"[serve] 绑定地址 {desired_host} 已忽略：本地核心仅监听 127.0.0.1")
     port = args.port or prog.get("port", DEFAULT_PROGRESS_PORT)
+    auth_token = (os.environ.get("JAVSCRIBE_LOCAL_TOKEN") or "").strip()
+    if not auth_token:
+        auth_token = secrets.token_urlsafe(32)
+        print(
+            "[serve] 未提供 JAVSCRIBE_LOCAL_TOKEN，已生成本次随机访问令牌（仅内存保存）；"
+            "需要手动调用接口时请启动前设置该环境变量",
+            file=sys.stderr,
+            flush=True,
+        )
     watch = cfg.get("watch", {})
     dirs = args.dirs or watch.get("dirs") or []
     from .core.watch import Watcher
@@ -166,6 +179,7 @@ def cmd_serve(args) -> int:
         profile=profile,
         inbox_dir=inbox_dir,
         config_path=ensure_config_file(args.config, profile),
+        auth_token=auth_token,
     )
     http.start()
     watcher.start()

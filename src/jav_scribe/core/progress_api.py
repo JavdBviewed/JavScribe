@@ -26,15 +26,15 @@ Endpoints (all JSON unless noted):
        [&ext=<e>]               creates a job from inbox/<sha1>.<ext>;
                                    409 {ok:false, error:"not-cached"} if absent
   GET  /jobs/<id>/result.srt   -> alias of /result
-  GET  /config                 -> manageable settings (X-Api-Key required)
+  GET  /config                 -> manageable settings（本地令牌校验；见下方鉴权说明）
   PUT  /config                 -> {"values": {path: value}} whitelist-validated
-                                   (X-Api-Key required); persists to the config
+                                   （本地令牌校验）；persists to the config
                                    file (active profile section) + hot-applies
                                    to in-memory cfg for subsequent jobs.
   GET  /scan?path=<dir>        -> video files under a local directory with
-                                   subtitle detection (X-Api-Key required)
+                                   subtitle detection（本地令牌校验）
   POST /scan/submit            -> {"files": [abs paths]} queue local videos
-                                   (X-Api-Key required)
+                                   （本地令牌校验）
   GET  /storage/usage          -> 本机占用分类统计（识别/翻译缓存、任务归档、临时与日志）
   POST /storage/cleanup        -> {"categories": [...]} 按分类清理本机占用，返回释放空间/删除数
 
@@ -42,15 +42,19 @@ Used for: watching progress from a browser/`curl` on the server box, and the
 remote flow (the client extracts audio with ffmpeg and PUTs it here; only
 audio crosses the network, ~30-80MB per 2.5h movie).
 
-Config API auth: `X-Api-Key` header must equal `api.key` (env
-`JAVSCRIBE_API_KEY` preferred, config file as fallback; see config/loader.py).
-When the service has no key set, /config returns 403. Other endpoints stay
-unauthenticated (LAN policy).
+本地核心鉴权：仅监听回环地址；进程启动时由桌面端经环境变量
+`JAVSCRIBE_LOCAL_TOKEN` 注入随机访问令牌（独立启动时自动生成），除
+`GET /local/identity`（只暴露应用标识/版本，供握手）外，所有接口都要求
+`X-JavScribe-Token` 请求头。另校验 Host 必须是回环地址、Origin（若带）
+必须是本机同源或 `null`，以阻止网页/DNS rebinding 调用本地接口。
+`ProgressHTTP` 直接嵌入（单元测试/脚本）且未显式传 `auth_token` 时保持
+旧的无令牌行为；命令行 `serve` 入口始终启用本地令牌。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -79,6 +83,12 @@ MAX_UPLOAD_MB = 400
 # 扫描提交上限：客户端所选文件绝对路径 JSON 整体提交（5000 项 × Windows 长路径
 # ~1.3-1.5MB 会撞默认 1MB 上限 → 400 bad body size；16MB ≈ 10 倍余量）
 MAX_SCAN_SUBMIT_MB = 16
+
+# 本地核心访问令牌请求头（桌面端 main 进程与核心共用）
+LOCAL_TOKEN_HEADER = "X-JavScribe-Token"
+
+# 本地核心允许绑定的回环地址（禁止 0.0.0.0 / 局域网地址）
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 # 上传流式块大小（避免整包读入内存；2.5h 影片 opus ~30-80MB）
 UPLOAD_CHUNK = 1024 * 1024
@@ -419,6 +429,7 @@ class _Handler(BaseHTTPRequestHandler):
     inbox_dir: Path
     config_path: Optional[Path] = None
     request_index: RequestIndex
+    auth_token: Optional[str] = None
 
     def _request_token(self) -> str | None:
         token = self.headers.get("X-Request-Id")
@@ -486,8 +497,40 @@ class _Handler(BaseHTTPRequestHandler):
         return f'attachment; filename="{ascii_stem}"; filename*=UTF-8\'\'{quoted}'
 
 
-    def _check_api_key(self) -> bool:
-        """单体版本地核心只服务本机桌面端，不再要求 API Key（保留方法是兼容旧调用点）。"""
+    def _guard(self, check_token: bool = True) -> bool:
+        """本机请求防护：Host 仅回环、Origin 仅本机/空、令牌比对（启用时）。
+
+        返回 True 表示放行；拒绝时已回 403/401，调用方直接 return。
+        只绑定回环地址不能挡住 DNS rebinding 与网页跨站请求，故同时校验
+        Host/Origin；访问令牌再挡住本机其它网页/进程读取任务、配置与供应商。
+        """
+        port = int(self.server.server_address[1])
+        host = (self.headers.get("Host") or "").strip().lower()
+        allowed_hosts = {
+            "127.0.0.1", f"127.0.0.1:{port}",
+            "localhost", f"localhost:{port}",
+            "[::1]", f"[::1]:{port}",
+        }
+        if host not in allowed_hosts:
+            self._send(403, {"ok": False, "error": "forbidden host"})
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            o = origin.strip().lower()
+            allowed_origins = {
+                "null",
+                "http://127.0.0.1", f"http://127.0.0.1:{port}",
+                "http://localhost", f"http://localhost:{port}",
+                "http://[::1]", f"http://[::1]:{port}",
+            }
+            if o not in allowed_origins:
+                self._send(403, {"ok": False, "error": "forbidden origin"})
+                return False
+        if check_token and self.auth_token:
+            got = (self.headers.get(LOCAL_TOKEN_HEADER) or "").strip()
+            if not hmac.compare_digest(got, self.auth_token):
+                self._send(401, {"ok": False, "error": "unauthorized"})
+                return False
         return True
 
     def _read_json_body(self, max_bytes: int = 1024 * 1024) -> Optional[dict]:
@@ -544,9 +587,22 @@ class _Handler(BaseHTTPRequestHandler):
     # -- GET -------------------------------------------------------------
     def do_GET(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
-        if len(parts) == 2 and parts[0] == "requests":
-            if not self._check_api_key():
+        if parts == ["local", "identity"]:
+            # 握手端点：只暴露应用标识与版本，不读取任何任务/配置数据，故不要求令牌；
+            # Host/Origin 防护仍然生效。
+            if not self._guard(check_token=False):
                 return
+            self._send(200, {
+                "ok": True,
+                "app": APP_NAME,
+                "version": APP_VERSION,
+                "local_core": True,
+                "api": 1,
+            })
+            return
+        if not self._guard():
+            return
+        if len(parts) == 2 and parts[0] == "requests":
             if not TOKEN_RE.fullmatch(parts[1]):
                 self._send(400, {"ok": False, "error": "请求标识非法"})
                 return
@@ -561,6 +617,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "app": APP_NAME,
                     "version": APP_VERSION,
+                    "local_core": True,
                     "profile": self.profile,
                     "device": "provider",
                     "stats": e.stats(),  # 累计终态统计（老客户端忽略新字段）
@@ -571,8 +628,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         if len(parts) == 1 and parts[0] == "ready":
-            # 组件就绪自检（客户端「服务设置」弹窗按需拉取；本地检查毫秒级，
-            # 与 /health 同敏感级：无鉴权、仅内网）
+            # 组件就绪自检（客户端「服务设置」弹窗按需拉取；本地检查毫秒级）
             self._send(200, readinesslib.build_readiness_report(self.engine.cfg), "application/json")
             return
         if parts[:2] == ["metrics", "json"] or (
@@ -585,13 +641,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, self.live.snapshot(self.metrics), "application/json")
             return
         if len(parts) == 1 and parts[0] == "metrics":
-            # 与 /jobs 同敏感级：无鉴权、仅内网（暴露文件名与 /jobs 一致）
+            # 与 /jobs 同敏感级（暴露文件名与 /jobs 一致；已由统一令牌守卫保护）
             body = self.metrics.render(self.engine)
             self._send(200, body, "text/plain; version=0.0.4; charset=utf-8")
             return
         if len(parts) == 1 and parts[0] == "config":
-            if not self._check_api_key():
-                return
             self._send(200, {"ok": True, "profile": self.profile, "items": build_config_view(self.engine.cfg)})
             return
         if len(parts) == 2 and parts[0] == "storage" and parts[1] == "usage":
@@ -602,8 +656,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, **providers_view(self.engine.cfg)})
             return
         if len(parts) == 1 and parts[0] == "scan":
-            if not self._check_api_key():
-                return
             self.metrics.inc_scan_requests()
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             raw = (q.get("path") or [""])[0]
@@ -672,6 +724,8 @@ class _Handler(BaseHTTPRequestHandler):
     # -- POST /jobs/<id>/retry + /scan/submit ---------------------------------
     def do_POST(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
+        if not self._guard():
+            return
         if len(parts) == 2 and parts[0] == "storage" and parts[1] == "cleanup":
             # 按分类清理本机占用；请求体 {"categories": [...]}，省略 = 全部分类
             body = self._read_json_body()
@@ -729,11 +783,19 @@ class _Handler(BaseHTTPRequestHandler):
                 if existing is None:
                     self._send(404, {"ok": False, "error": "供应商不存在"})
                     return
+            key_text = api_key.strip() if isinstance(api_key, str) else ""
+            if existing is not None:
+                stored_base = str(existing.get("base_url") or "").strip().rstrip("/")
+                stored_key = str(existing.get("api_key") or "")
+                if base_url != stored_base and stored_key and not key_text:
+                    # 改地址且不带新 Key：拒绝，避免把已存 Key 发往新地址
+                    self._send(400, {"ok": False, "error": "接口地址已更改，请重新填写 API Key 后再保存"})
+                    return
             if existing is not None:
                 existing["name"] = name
                 existing["base_url"] = base_url
-                if isinstance(api_key, str) and api_key.strip():
-                    existing["api_key"] = api_key.strip()
+                if key_text:
+                    existing["api_key"] = key_text
                 item = existing
             else:
                 item = {
@@ -764,12 +826,21 @@ class _Handler(BaseHTTPRequestHandler):
             if pid and existing is None:
                 self._send(404, {"ok": False, "error": "供应商不存在"})
                 return
-            candidate = dict(existing or {})
-            if str(body.get("base_url") or "").strip():
-                candidate["base_url"] = str(body.get("base_url") or "").strip()
+            req_base = str(body.get("base_url") or "").strip().rstrip("/")
             key_in = body.get("api_key")
-            if isinstance(key_in, str) and key_in.strip():
-                candidate["api_key"] = key_in.strip()
+            explicit_key = key_in.strip() if isinstance(key_in, str) else ""
+            if existing is not None:
+                stored_base = str(existing.get("base_url") or "").strip().rstrip("/")
+                stored_key = str(existing.get("api_key") or "")
+                if req_base and req_base != stored_base and stored_key and not explicit_key:
+                    # 请求改了接口地址却想沿用已存 Key：拒绝；同址/仅按 id 测试才复用
+                    self._send(400, {"ok": False, "error": "接口地址已更改，请重新填写 API Key 后再测试"})
+                    return
+            candidate = dict(existing or {})
+            if req_base:
+                candidate["base_url"] = req_base
+            if explicit_key:
+                candidate["api_key"] = explicit_key
             if str(body.get("name") or "").strip():
                 candidate["name"] = str(body.get("name") or "").strip()
             if not str(candidate.get("base_url") or "").strip():
@@ -918,8 +989,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, **providers_view(cfg)})
             return
         if len(parts) == 2 and parts[0] == "scan" and parts[1] == "submit":
-            if not self._check_api_key():
-                return
             try:
                 token = self._request_token()
             except ValueError:
@@ -992,7 +1061,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "job_id": parts[1], "status": status})
             return
         if len(parts) == 4 and parts[0] == "jobs" and parts[1] == "batch" and parts[3] in ("pause", "resume", "cancel"):
-            # 批次（主任务）级操作：与 /jobs 操作同敏感级（无鉴权、仅内网）。
+            # 批次（主任务）级操作：与 /jobs 操作同敏感级（统一令牌守卫保护）。
             # 该 serve 未持有该 batch 任务也照记标记（后续派发/重启仍生效）→ 恒 200。
             bid = parts[2]
             if parts[3] == "cancel":
@@ -1039,6 +1108,8 @@ class _Handler(BaseHTTPRequestHandler):
     # -- PUT /upload ------------------------------------------------------
     def do_PUT(self) -> None:
         parts = self.path.split("?")[0].strip("/").split("/")
+        if not self._guard():
+            return
         if len(parts) == 1 and parts[0] == "roles":
             body = self._read_json_body()
             if body is None:
@@ -1076,8 +1147,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "roles": merged})
             return
         if len(parts) == 1 and parts[0] == "config":
-            if not self._check_api_key():
-                return
             body = self._read_json_body()
             if body is None:
                 return
@@ -1190,7 +1259,11 @@ class ProgressHTTP:
         profile: str = "",
         inbox_dir: Optional[Path] = None,
         config_path: Optional[Path] = None,
+        auth_token: Optional[str] = None,
     ) -> None:
+        if host not in LOOPBACK_HOSTS:
+            raise ValueError(f"本地核心仅允许绑定回环地址（127.0.0.1），拒绝: {host}")
+        self.auth_token = (auth_token or "").strip() or None
         self.engine = engine
         self.profile = profile
         self.inbox_dir = inbox_dir or (Path.home() / ".jav_scribe" / "inbox")
@@ -1204,6 +1277,7 @@ class ProgressHTTP:
         h.config_path = config_path
         h.metrics = self.metrics
         h.live = self.live
+        h.auth_token = self.auth_token
         # 路径跟随任务历史数据目录；自定义 inbox 时独立保存在 inbox 父目录。
         jobs_path = getattr(engine, "_jobs_path", None)
         index_dir = Path(jobs_path).parent if jobs_path else self.inbox_dir.parent
@@ -1217,7 +1291,8 @@ class ProgressHTTP:
             target=self.server.serve_forever, daemon=True
         )
         self.thread.start()
-        self.engine.log(f"[progress] HTTP 服务已启动 http://{self.host}:{self.port} (health/jobs/upload/config)")
+        mode = "令牌鉴权" if self.auth_token else "未启用令牌（嵌入式/测试）"
+        self.engine.log(f"[progress] HTTP 服务已启动 http://{self.host}:{self.port} (health/jobs/upload/config, {mode})")
         # inbox 缓存清理（音轨/字幕，storage.retention_days 热调；见 core/retention.py）
         self.retention_thread = threading.Thread(
             target=retentionlib.retention_loop,

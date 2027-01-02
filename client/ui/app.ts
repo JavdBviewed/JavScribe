@@ -83,8 +83,11 @@ interface AppState {
 
 function localEngineName(): string {
   const list = state.engines || [];
-  const local = list.find((e) => e.name === "本地服务端" || e.name === "本地核心");
-  return (local || list[0])?.name || "";
+  const local = list.find((e) => (e.name === "本地服务端" || e.name === "本地核心") && e.primary !== false);
+  if (local) return local.name;
+  // 仅允许 env 显式指定的测试覆盖（primary=true）；不得回退到任意旧引擎/手动登记服务
+  const explicit = list.find((e) => e.primary === true);
+  return explicit?.name || "";
 }
 
 
@@ -4148,10 +4151,11 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       (x) => x.job_id === b!.dataset.jid && x.engine === b!.dataset.eng,
     );
     if (!j || !j.job_id) return;
-    fetch(t.getResultUrl(j.engine, j.job_id), { cache: "no-store" })
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const text = await r.text();
+    // 走 transport 读取：desktop 形态经 main 进程带本地令牌请求，不在渲染层直连核心
+    t.getResultData(j.engine, j.job_id)
+      .then((buf) => {
+        if (!buf) throw new Error("字幕暂不可读取");
+        const text = new TextDecoder("utf-8").decode(new Uint8Array(buf));
         openSrtPreview(srtNameFor(j), text, null);
       })
       .catch((e: Error) => toast(e.message || "字幕预览失败", "err"));
@@ -4639,7 +4643,9 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
    *  无数据视为满足不过滤），再选在途最少者（平手注册序）；显存过滤后候选全空 → 回退在途最少
    *  保证不卡派发。无候选返 null。决策纯函数在 core/concurrency.pickAutoEngine（单测）。 */
   function resolveAutoEngine(): string | null {
-    return pickAutoEngine(state.engines, {
+    // 自动派发只使用本地核心（含 env 显式指定的测试覆盖），旧远端/手动登记服务不参与
+    const candidates = (state.engines || []).filter((e) => e.primary !== false);
+    return pickAutoEngine(candidates, {
       inFlight: inFlightOf,
       minFreeVramGb: vramFreeMinGbNow(),
       freeVramOf: (name) => {
@@ -5154,7 +5160,7 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   // exclude = 已对该文件 400（读不到路径）的服务；显存过滤 / 在途最少选取在 pickAutoEngine 内
   // （与 resolveAutoEngine 同口径，此处不重复）。
   function scanAutoCandidates(exclude: ReadonlySet<string>): Engine[] {
-    return state.engines.filter((e) => e.online && e.enabled !== false && e.has_key && !exclude.has(e.name));
+    return state.engines.filter((e) => e.primary !== false && e.online && e.enabled !== false && e.has_key && !exclude.has(e.name));
   }
 
   // B（10-18-javscribe-0246）：扫描批次实时选机派发——不再点击时刻静态摊分整批（distributeToEngines 退役），
