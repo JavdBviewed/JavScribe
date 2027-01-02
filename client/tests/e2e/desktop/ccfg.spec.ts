@@ -1,6 +1,6 @@
 // 设置 tab（桌面形态）：六个分类子页签（模型 / 字幕与翻译 / 文件与监听 / 任务与性能 / 存储与清理 / 更新与日志）
 // 模型页接供应商接口；各页签表单独立保存；client-config.json / settings.json / watch.json 分文件持久化。
-import { test, expect, goView, relaunch } from "./helpers";
+import { test, expect, goView, relaunch, MOCK } from "./helpers";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -162,7 +162,7 @@ test("生成字幕：日语转写 → 中文翻译摘要 + 缺模型态", async 
   await expect(page.locator("#dispatch-model-summary")).toContainText("中文翻译");
   await expect(page.locator("#dispatch-missing")).toBeHidden();
 
-  await request.put("http://127.0.0.1:8302/roles", { data: { roles: {
+  await request.put(`${MOCK}/roles`, { data: { roles: {
     transcription: { provider: "", model: "" },
     translation: { provider: "", model: "" },
     proofread: { provider: "", model: "" },

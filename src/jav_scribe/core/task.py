@@ -57,6 +57,10 @@ class Task:
     started: float | None = None
     finished: float | None = None
     oom: bool = False  # 转译失败时命中 CUDA OOM 签名（serve 0.2.12：可读提示/自动重试依据）
+    archive_dir: Path | None = None  # MOSS 归档目录（outputs/<job_id>/<序号>）
+    archive_modes: list[str] = field(default_factory=list)  # 归档内可导出的模式（zh/bilingual/ja_only）
+    retranslate_state: str = ""  # 归档仅重译状态："" | running | error | canceled
+    retranslate_error: str = ""  # 最近一次仅重译失败原因
 
     @property
     def source(self) -> Path:
@@ -81,6 +85,10 @@ class Task:
             "started": self.started,
             "finished": self.finished,
             "oom": self.oom,
+            "archive_dir": str(self.archive_dir) if self.archive_dir else None,
+            "archive_modes": list(self.archive_modes),
+            "retranslate_state": self.retranslate_state,
+            "retranslate_error": self.retranslate_error,
         }
 
 

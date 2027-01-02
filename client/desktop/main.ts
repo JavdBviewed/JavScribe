@@ -1502,6 +1502,33 @@ function registerIpc(): void {
           if (r.status !== 200) return { ok: false, error: "no result yet" };
           return { ok: true, data: sanitizeSrtBytes(new Uint8Array(r.buf)) };
         }
+        case "getArchiveInfo": {
+          const entry = engineByName(String(a0));
+          const r = await httpJson<any>(
+            entry.url + "/jobs/" + encodeURIComponent(String(a1)) + "/archive?index=" + encodeURIComponent(String(a2 || "0")),
+            { timeoutMs: 15000 },
+          );
+          if (r.status === 200 && r.data && typeof r.data === "object") {
+            return { ok: true, data: r.data };
+          }
+          if (r.status === 404) return { ok: false, error: "任务不存在（已过期）" };
+          throw serveError(r.status, r.data);
+        }
+        case "retranslateJob": {
+          const entry = engineByName(String(a0));
+          const r = await httpJson<any>(
+            entry.url + "/jobs/" + encodeURIComponent(String(a1)) + "/archive/retranslate?index=" + encodeURIComponent(String(a2 || "0")),
+            { method: "POST", body: "{}", timeoutMs: 15000 },
+          );
+          if (r.status === 202 && r.data && r.data.ok) {
+            return { ok: true, data: { state: String(r.data.state || "running") } };
+          }
+          if (r.status === 404) return { ok: false, error: "任务不存在（已过期）" };
+          const msg = r.data && typeof r.data === "object" && (r.data as { error?: unknown }).error
+            ? String((r.data as { error?: unknown }).error)
+            : `重译失败: HTTP ${r.status}`;
+          return { ok: false, error: msg };
+        }
         case "retryJob": {
           const entry = engineByName(String(a0));
           const r = await httpJson<any>(
@@ -2208,6 +2235,15 @@ function registerIpc(): void {
       const r = await httpRaw(String(args.url || ""));
       if (r.status !== 200) return { ok: false, error: `下载失败: HTTP ${r.status}` };
       const buf = sanitizeSrtBytes(new Uint8Array(r.buf));
+      // e2e env 后门（与 JAVSCRIBE_E2E_EXPORT_DIR 同款约定）：set 时跳过另存对话框，
+      // 直写 <dir>/<filename>（文件名取 basename，不信任 URL/调用方路径）。
+      const e2eDir = (process.env.JAVSCRIBE_E2E_DOWNLOAD_DIR || "").trim();
+      if (e2eDir) {
+        fs.mkdirSync(e2eDir, { recursive: true });
+        const target = path.join(e2eDir, path.basename(String(args.filename || "subtitle.srt")));
+        fs.writeFileSync(target, buf);
+        return { ok: true, path: target };
+      }
       const out = await dialog.showSaveDialog(win as BrowserWindow, {
         defaultPath: String(args.filename || "subtitle.srt"),
         filters: [{ name: "字幕", extensions: ["srt"] }],

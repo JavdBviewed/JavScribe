@@ -75,6 +75,12 @@ export interface Transport {
   getResultUrl(engine: string, jobId: string): string;
   /** srt 二进制（写回源目录用）；非 2xx 返回 null，由调用方重试 */
   getResultData(engine: string, jobId: string): Promise<ArrayBuffer | null>;
+  /** 任务归档指定模式的下载 URL（zh / bilingual / ja_only）；未实现则 UI 不显示导出菜单 */
+  getArchiveUrl?(engine: string, jobId: string, index: number, mode: string): string;
+  /** 任务归档模式列表与可用性（打开行菜单时校验；未实现则退回行内归档模式） */
+  getArchiveInfo?(engine: string, jobId: string, index: number): Promise<import("./types").ArchiveInfo>;
+  /** 按当前设置仅重译归档任务（跳过识别）；未实现则 UI 隐藏重译入口 */
+  retranslateJob?(engine: string, jobId: string, index: number): Promise<{ state: string }>;
   /** 删旧字幕重新生成；失败 throw(detail) */
   retryJob(engine: string, jobId: string): Promise<{ jobId: string }>;
   /** 取消任务：排队立即收尾 / 运行中协作中止；已结束 throw("任务已结束，无需取消") */

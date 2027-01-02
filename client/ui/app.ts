@@ -511,6 +511,14 @@ function srtNameFor(j: JobRow): string {
   return stem + SRT_SUFFIX;
 }
 
+/** 归档导出文件名：<源主名>.<zh|bilingual|ja>.srt，便于同时保存三种模式 */
+function archiveSrtName(j: JobRow, mode: string): string {
+  const full = srtNameFor(j);
+  const base = full.endsWith(SRT_SUFFIX) ? full.slice(0, -SRT_SUFFIX.length) : full;
+  const suffix = mode === "bilingual" ? "bilingual" : mode === "ja_only" ? "ja" : "zh";
+  return `${base}.${suffix}.srt`;
+}
+
 function jav(): JavExtractAPI | undefined {
   return (window as { JavExtract?: JavExtractAPI }).JavExtract;
 }
@@ -1820,6 +1828,19 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     const pv = j.status === "done" && j.job_id && !isLedger
       ? `<button type="button" class="srt-pv" data-eng="${esc(j.engine)}" data-jid="${esc(j.job_id)}" title="预览生成的字幕（时间轴 + 全文）">预览</button>`
       : "";
+    // 归档导出/重译入口：仅完成的服务行且传输层支持归档接口；无归档时禁用并说明
+    const archiveModes = Array.isArray(j.archive_modes) ? j.archive_modes : [];
+    const more = isServeRow && j.status === "done" && !!t.getArchiveUrl
+      ? (archiveModes.length
+        ? `<button type="button" class="dl-btn job-more" data-eng="${esc(j.engine)}" data-jid="${esc(j.job_id)}" data-idx="${j.task_index ?? 0}" title="更多：导出中文 / 中日双语 / 日文原文，或按当前设置重译（跳过识别）" aria-haspopup="menu" aria-expanded="false">···</button>`
+        : `<button type="button" class="dl-btn job-more" disabled title="该任务没有可导出的归档（旧任务或未生成归档）">···</button>`)
+      : "";
+    // 归档仅重译失败/取消提示（保留原结果，不改任务状态）
+    const rtTag = j.retranslate_state === "error"
+      ? `<span class="wb-tag wb-err" title="${esc(j.retranslate_error || "重译失败，保留原结果")}">重译失败</span>`
+      : j.retranslate_state === "canceled"
+        ? `<span class="wb-tag" title="已取消，保留原结果">重译已取消</span>`
+        : "";
     // 本地扫描任务：工作台本机字幕回写状态（ok / skipped_exists / skipped / failed:…）
     const WB_TAG: Record<string, string> = { ok: "已落回本机", skipped_exists: "字幕已存在，未覆盖", skipped: "生成被跳过" };
     const wb = j.writeback
@@ -1897,17 +1918,17 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
       ? `<button type="button" class="dl-btn ghost-cancel" data-gkey="${esc(key)}" title="丢弃该登记：放弃此文件的字幕生成">&#10006; 取消</button>`
       : "";
     // core：变化时整行重写（状态/文件/操作按钮，低频）；pct/eta/pos/elapsed 单独打补丁（高频）
-    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt, statusLabel].join("\u0001");
+    const core = [key, sel, j.status, j.paused, j.engine, j.file, sub, dl, pv, more, retry, srvRetry, pauseJobBtn, resumeJobBtn, localAct, localPauseBtn, reassignCtl, rerunBtn, pos, wb, ss, offTag, rtTag, cancel, pendCancel, ledClear, ledRerun, gRetry, gCancel, srcTag, createdAt, finishedAt, statusLabel].join("\u0001");
     const html = `
       <label class="job-chk-box"><input type="checkbox" class="job-chk" data-key="${esc(key)}"${sel ? " checked" : ""}${pendNoJob || isGhost ? " disabled" : ""} aria-label="勾选任务（批量操作）"></label>
       <div class="job-name"><div class="fn">${esc(primary)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
-      <div><span class="pill p-${esc(st)}"><i></i>${esc(statusLabel)}</span>${srcTag}${wb}${ss}${offTag}</div>
+      <div><span class="pill p-${esc(st)}"><i></i>${esc(statusLabel)}</span>${srcTag}${wb}${ss}${offTag}${rtTag}</div>
       <div class="prog"><div class="bar${isRun ? " live" : ""}"><div style="width:${pct}%"></div></div><span class="pct mono">${pct}%</span><span class="eta"></span></div>
       <div class="job-cell mono cell-pos" title="${esc(pos)}">${esc(pos)}</div>
       <div class="job-cell mono cell-elapsed">${esc(elapsed)}</div>
       <div class="job-cell mono cell-created">${esc(createdAt) || "—"}</div>
       <div class="job-cell mono cell-finished${j.status === "done" && finishedAt ? " is-done" : ""}">${esc(finishedAt) || "—"}</div>
-      <div class="job-actions">${dl}${pv}${retry}${srvRetry}${pauseJobBtn}${resumeJobBtn}${localAct}${localPauseBtn}${reassignCtl}${rerunBtn}${pendCancel}${cancel}${ledClear}${ledRerun}${gRetry}${gCancel}</div>`;
+      <div class="job-actions">${dl}${pv}${more}${retry}${srvRetry}${pauseJobBtn}${resumeJobBtn}${localAct}${localPauseBtn}${reassignCtl}${rerunBtn}${pendCancel}${cancel}${ledClear}${ledRerun}${gRetry}${gCancel}</div>`;
     return { html, core, pct, eta, pos, elapsed };
   }
 
@@ -2706,6 +2727,143 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
     renderSelAll();
   }
 
+  // ---------- 任务行「···」归档菜单：导出中文 / 中日双语 / 日文原文 + 按当前设置仅重译 ----------
+  const jobMenuEl = $("job-menu") as HTMLDivElement | null;
+  let jobMenuTarget: { engine: string; jobId: string; index: number; row: JobRow; modes: string[] } | null = null;
+  let jobMenuOpenedAt = 0;
+  const ARCHIVE_MODE_LABEL: Record<string, string> = {
+    zh: "导出中文",
+    bilingual: "导出中日双语",
+    ja_only: "导出日文原文",
+  };
+  const OUT_MODE_ZH: Record<string, string> = {
+    zh: "仅中文",
+    bilingual: "中日双语",
+    ja_only: "仅日文",
+  };
+
+  function closeJobMenu(): void {
+    if (jobMenuEl) jobMenuEl.hidden = true;
+    jobMenuTarget = null;
+    jobMenuOpenedAt = 0;
+    document.querySelectorAll(".job-more[aria-expanded='true']")
+      .forEach((el) => el.setAttribute("aria-expanded", "false"));
+  }
+
+  function renderJobMenuHtml(modes: string[]): string {
+    const has = (m: string) => modes.includes(m);
+    const exportItems = ["zh", "bilingual", "ja_only"].map((m) => {
+      const ok = has(m);
+      const why = m === "zh" ? "中文译文" : m === "bilingual" ? "中日双语" : "日文原文";
+      const label = ARCHIVE_MODE_LABEL[m];
+      const hint = ok ? "" : '<span class="hint">归档中没有</span>';
+      return `<button type="button" class="job-menu-item" role="menuitem" data-act="export" data-mode="${m}"${ok ? "" : ` disabled title="归档中没有${why}（生成时未翻译或未生成该模式）"`}>${label}${hint}</button>`;
+    }).join("");
+    const hasAny = modes.length > 0;
+    const note = hasAny
+      ? ""
+      : '<div class="job-menu-note">该任务没有可导出的归档（旧任务或未生成归档），导出与重译不可用。</div>';
+    const retranslate = t.retranslateJob
+      ? `<div class="job-menu-sep"></div><button type="button" class="job-menu-item" role="menuitem" data-act="retranslate"${hasAny ? "" : " disabled title=\"没有归档，无法重译\""}>按当前设置重译…</button>`
+      : "";
+    return `<div class="job-menu-title">归档导出</div>${exportItems}${note}${retranslate}`;
+  }
+
+  async function openJobMenu(btn: HTMLButtonElement): Promise<void> {
+    if (!jobMenuEl) return;
+    const key = (btn.closest(".job-row") as HTMLElement | null)?.dataset.jkey || "";
+    const row = lastMergedRows.find((x) => jobKey(x) === key);
+    const engine = btn.dataset.eng || row?.engine || "";
+    const jobId = btn.dataset.jid || row?.job_id || "";
+    const index = Number(btn.dataset.idx || row?.task_index || 0);
+    if (!engine || !jobId || !row) return;
+    const rect = btn.getBoundingClientRect();
+    let modes = Array.isArray(row.archive_modes) ? row.archive_modes : [];
+    if (t.getArchiveInfo) {
+      try {
+        const info = await t.getArchiveInfo(engine, jobId, index);
+        if (info && Array.isArray(info.modes)) modes = info.modes;
+      } catch { /* 归档接口不可用时退回行内模式，导出仍会由服务端校验 */ }
+    }
+    closeJobMenu();
+    jobMenuTarget = { engine, jobId, index, row, modes };
+    jobMenuEl.innerHTML = renderJobMenuHtml(modes);
+    jobMenuEl.hidden = false;
+    jobMenuOpenedAt = Date.now();
+    btn.setAttribute("aria-expanded", "true");
+    const mw = jobMenuEl.offsetWidth;
+    const mh = jobMenuEl.offsetHeight;
+    let left = Math.min(rect.right - mw, window.innerWidth - mw - 8);
+    if (left < 8) left = 8;
+    let top = rect.bottom + 6;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 6);
+    jobMenuEl.style.left = `${Math.round(left)}px`;
+    jobMenuEl.style.top = `${Math.round(top)}px`;
+  }
+
+  if (jobMenuEl) {
+    jobMenuEl.onclick = async (ev) => {
+      const item = (ev.target as HTMLElement).closest<HTMLButtonElement>(".job-menu-item");
+      if (!item || item.disabled || !jobMenuTarget) return;
+      const { engine, jobId, index, row, modes } = jobMenuTarget;
+      const act = item.dataset.act || "";
+      if (act === "export") {
+        const mode = item.dataset.mode || "zh";
+        if (!modes.includes(mode)) return;
+        const url = t.getArchiveUrl ? t.getArchiveUrl(engine, jobId, index, mode) : "";
+        if (!url) { toast("当前版本不支持导出任务归档", "err"); return; }
+        closeJobMenu();
+        platform.downloadSrt(url, archiveSrtName(row, mode));
+        toast(`已发起导出：${ARCHIVE_MODE_LABEL[mode] || mode}（请选择保存位置）`, "");
+        return;
+      }
+      if (act === "retranslate") {
+        if (!t.retranslateJob) return;
+        closeJobMenu();
+        let targetLang = "简体中文";
+        let outMode = "zh";
+        try {
+          const items = await t.getConfig(engine);
+          const pick = (p: string) => items.find((it) => it.path === p)?.value;
+          const tl = pick("translate.target_lang");
+          const om = pick("subtitle.output_mode");
+          if (typeof tl === "string" && tl) targetLang = tl;
+          if (typeof om === "string" && om) outMode = om;
+        } catch { /* 旧核心/服务离线：用默认摘要，不阻断重译 */ }
+        const name = jobPrimaryName(row);
+        const ok = window.confirm(
+          `按当前设置重译「${name}」？\n\n`
+          + `· 跳过识别：复用任务归档里的日文原文\n`
+          + `· 重新翻译并覆盖本任务的结果文件\n`
+          + `· 目标语言：${targetLang}；输出：${OUT_MODE_ZH[outMode] || outMode}`,
+        );
+        if (!ok) return;
+        try {
+          await t.retranslateJob(engine, jobId, index);
+          toast(`「${name}」已开始重译（跳过识别）`, "ok");
+          refresh();
+        } catch (e) {
+          toast(`重译失败：${(e as Error).message}`, "err");
+        }
+      }
+    };
+  }
+  document.addEventListener("click", (ev) => {
+    if (!jobMenuTarget) return;
+    const target = ev.target as HTMLElement;
+    if (target.closest("#job-menu") || target.closest(".job-more")) return;
+    closeJobMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeJobMenu();
+  });
+  window.addEventListener("resize", () => closeJobMenu());
+  // 列表滚动关闭菜单；忽略打开瞬间的滚动（点击被裁切的「···」时浏览器会先自动滚动
+  // 把它移入视野，滚动事件在菜单打开后才派发 → 会把刚打开的菜单立刻关掉）
+  jobList.addEventListener("scroll", () => {
+    if (jobMenuTarget && Date.now() - jobMenuOpenedAt > 300) closeJobMenu();
+  }, true);
+
   // ---------- 任务筛选（状态桶：活跃态分行细类，终态归一） ----------
   // 桶语义（与筛选按钮一一对应）：
   //   排队中 = 本机 queued/dispatching + serve pending
@@ -2883,6 +3041,14 @@ export function initApp(t: Transport, platform: PlatformAdapter): void {
   };
 
   jobList.onclick = async (ev) => {
+    // 完成任务行「···」：导出归档三模式 / 按当前设置仅重译（浮动菜单，点击外部关闭）
+    const moreBtn = (ev.target as HTMLElement).closest<HTMLButtonElement>(".job-more");
+    if (moreBtn) {
+      ev.stopPropagation();
+      if (moreBtn.disabled) return;
+      await openJobMenu(moreBtn);
+      return;
+    }
     // 主任务（batch）行：展开/收起（默认展开；内存态，刷新重置）
     const bc = (ev.target as HTMLElement).closest<HTMLElement>(".batch-caret");
     if (bc && bc.dataset.bid) {

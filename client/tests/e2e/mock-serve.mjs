@@ -102,7 +102,7 @@ const state = {
   legacyDetail: false,  // 模拟老 serve：GET /jobs?detail=1 → 404（回退路径 e2e 用）
   // 模型供应商（单体版设置页）：默认带一个模拟供应商并配好日语转写/中文翻译，
   // 生成页默认就绪；缺模型态测试通过 PUT /roles 清空用途来触发。
-  providers: [{ id: "p_mock", name: "Mock 供应商", base_url: "http://127.0.0.1:8302/v1", api_key: "mock-key-123" }],
+  providers: [{ id: "p_mock", name: "Mock 供应商", base_url: `http://127.0.0.1:${PORT}/v1`, api_key: "mock-key-123" }],
   roles: {
     transcription: { provider: "p_mock", model: "MOSS-Transcribe" },
     translation: { provider: "p_mock", model: "Qwen4-35B-A3B-Uncensored" },
@@ -188,6 +188,11 @@ function makeTask(path, opts = {}) {
     // 复刻真实 serve 0.1.4+：阶段文案 + RTF 预估剩余秒（live progress）
     phase_detail: opts.phase_detail ?? (opts.status === "running" ? "模型加载中" : ""),
     eta_s: opts.eta_s ?? null,
+    // 归档模式（MOSS 链路完成的任务才有；seed 可显式传 [] 模拟旧任务无归档）
+    archive_modes: opts.archive_modes ?? (opts.status === "done" ? ["zh", "bilingual", "ja_only"] : []),
+    retranslate_state: null,
+    retranslate_error: null,
+    retranslated: 0,
   };
 }
 function jobOf(files, { source_kind = "remote", label = "", id, batch_id = null, batch_label = null } = {}) {
@@ -206,14 +211,21 @@ function jobOf(files, { source_kind = "remote", label = "", id, batch_id = null,
   return j;
 }
 function taskDone(t, outPath) {
+  const retranslating = t.retranslate_state === "running";
   t.status = "done";
   t.phase = "done";
   t.progress = 1;
   t.finished = Date.now() / 1000;
-  t.message = "完成";
+  t.message = retranslating ? "重译完成" : "完成";
   t.output_files = [outPath];
   t.phase_detail = "";
   t.eta_s = null;
+  t.archive_modes = ["zh", "bilingual", "ja_only"];
+  if (retranslating) {
+    t.retranslate_state = null;
+    t.retranslate_error = null;
+    t.retranslated = (t.retranslated || 0) + 1;
+  }
 }
 function jobToDict(j, detail = false) {
   const d = {
@@ -238,6 +250,13 @@ function jobToDict(j, detail = false) {
 }
 function srtFor(name) {
   return `1\n00:00:01,000 --> 00:00:03,500\nテスト字幕 ${name}\n\n2\n00:00:04,000 --> 00:00:06,000\n第二行 ${name}\n`;
+}
+function archiveSrtFor(t, mode) {
+  const name = (t.name || "subtitle").split("/").pop();
+  const ja = `テスト字幕 ${name}`;
+  const zh = `${t.retranslated ? `重译第${t.retranslated}版` : "测试字幕"} ${name}`;
+  const line = mode === "ja_only" ? ja : mode === "bilingual" ? `${ja}\n${zh}` : zh;
+  return `1\n00:00:01,000 --> 00:00:03,500\n${line}\n`;
 }
 
 // ---- 推进 running 任务 ----
@@ -273,7 +292,8 @@ function tickOnce() {
       t.progress = Math.min(1, t.progress + (j.step ?? state.step));
       t.position_s = Math.round(t.duration_s * t.progress);
       t.position = fmtTs(t.position_s);
-      t.phase_detail = "转写日语";
+      // 归档仅重译（跳过识别）阶段保持翻译文案，不显示转写
+      t.phase_detail = t.retranslate_state === "running" ? "重译中" : "转写日语";
       t.eta_s = Math.round((1 - t.progress) * 100 * 10) / 10;
       if (t.progress >= 1) taskDone(t, `/mock/out/${t.name.replace(/\.[^.]+$/, "")}.zh.srt`);
     }
@@ -343,7 +363,7 @@ const server = http.createServer((req, res) => {
         });
       }
       if (sub === "resume") { state.paused = false; return send(200, { ok: true }); }
-      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = [{ id: 'p_mock', name: 'Mock 供应商', base_url: 'http://127.0.0.1:8302/v1', api_key: 'mock-key-123' }]; state.roles = { transcription: { provider: 'p_mock', model: 'MOSS-Transcribe' }, translation: { provider: 'p_mock', model: 'Qwen4-35B-A3B-Uncensored' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
+      if (sub === "reset") { state.hideJobs = false; state.legacyRequests = false; state.jobs.clear(); state.uploads.length = 0; state.cache.clear(); state.requests.clear(); state.loseNextAdmission = false; state.paused = false; state.queuePaused = false; state.batchPaused = new Set(); state.uploadDelayMs = 0; state.omitJobId = false; state.healthFailLeft = 0; state.seq = 0; state.seedSeq = 0; state.version = VERSION; state.step = 0.25; state.tickMs = 100; state.metrics = { gpu_present: false, gpu_util: 12, mem_used_mb: 3000, mem_total_mb: 8192 }; seedMetricsHist(); state.ready = { model: "ok", vad: "ok", fe: "ok", ffmpeg: "ok", gpu: "ok", disk: "ok", watch: "ok", polish: "off", emby: "off", jasna: "off", proxy: "off" }; state.reqCount = { jobs_list: 0, jobs_list_detail: 0, jobs_detail: 0 }; state.legacyDetail = false; state.values = Object.fromEntries(CONFIG_ITEMS.map(([p, , , , , v]) => [p, v])); state.apiKeyMode = 'ok'; state.providers = [{ id: 'p_mock', name: 'Mock 供应商', base_url: `http://127.0.0.1:${PORT}/v1`, api_key: 'mock-key-123' }]; state.roles = { transcription: { provider: 'p_mock', model: 'MOSS-Transcribe' }, translation: { provider: 'p_mock', model: 'Qwen4-35B-A3B-Uncensored' }, proofread: { provider: '', model: '' } }; applyTick(); return send(200, { ok: true }); }
       if (sub === "restart-jobs") { state.jobs.clear(); return send(200, { ok: true }); }
       if (sub === "lose-next-admission") { state.loseNextAdmission = true; return send(200, { ok: true }); }
       if (sub === "hide-jobs") { return readBody().then((b) => { state.hideJobs = !!JSON.parse(b || "{}").hide; return send(200, { ok: true }); }); }
@@ -382,6 +402,7 @@ const server = http.createServer((req, res) => {
             started: Date.now() / 1000 - 120, finished: Date.now() / 1000 - 60,
             output_files: [`/opt/jav-scribe/inbox/${sha1}.zh.srt`],
             message: "完成",
+            archive_modes: ["zh", "bilingual", "ja_only"],
           });
           const j = jobOf([t], { source_kind: "remote", label: "", id: "20260905-seed-hash" });
           return send(200, { ok: true, job_id: j.id });
@@ -391,7 +412,8 @@ const server = http.createServer((req, res) => {
         return readBody().then((b) => {
           // 前 skipped 个 skipped、再 errors 个 error、再 pending 个 pending、其余 status
           const { n = 25, status = "done", skipped = 0, errors = 0, pending = 0, progress = 0,
-                  position = "", paused = 0, batch_id = null, batch_label = null, step: jobStep = null } = b ? JSON.parse(b) : {};
+                  position = "", paused = 0, batch_id = null, batch_label = null, step: jobStep = null,
+                  no_archive = false } = b ? JSON.parse(b) : {};
             const batch = ++state.seedSeq;
           for (let i = 0; i < n; i++) {
             // 0.2.50：paused 个（排队+挂起）优先，再 skipped/errors/pending，其余 status
@@ -409,6 +431,7 @@ const server = http.createServer((req, res) => {
               message: st === "skipped" ? "字幕已存在 /media/jav/seed-x.zh.srt"
                 : st === "error" ? "转写失败（mock）：模拟的推理错误" : "",
               position: position || "",
+              archive_modes: st === "done" && !no_archive ? ["zh", "bilingual", "ja_only"] : [],
             });
             const j = jobOf([t], { source_kind: "watch", label: `监听目录 · seed-${i + 1}`, id: `20260905-seed-${batch}-${String(i + 1).padStart(3, "0")}`, batch_id, batch_label });
             if (jobStep != null) j.step = jobStep; // 每任务限速（running seed 保持不推进等场景）
@@ -560,6 +583,36 @@ const server = http.createServer((req, res) => {
       }
       const j = state.jobs.get(parts[1]);
       if (!j) return sendErr(404, "job not found");
+      if (parts[2] === "archive") {
+        const idx = Number(url.searchParams.get("index") || "0");
+        const t = j.files[idx];
+        if (!t || !Number.isInteger(idx) || idx < 0) return sendErr(400, "index 超出任务文件范围");
+        const modes = Array.isArray(t.archive_modes) ? t.archive_modes : [];
+        const mode = parts[3];
+        if (!mode) {
+          return send(200, {
+            ok: true, job_id: j.id, index: idx,
+            available: modes.length > 0, modes,
+            cue_count: modes.length ? 2 : null,
+            meta: modes.length ? {
+              source: (t.name || "").split("/").pop(), mode: "zh",
+              target_lang: "简体中文", created: j.created, updated: null,
+            } : {},
+          });
+        }
+        if (!modes.includes(mode)) return sendErr(404, "该任务归档中没有这个模式");
+        const baseName = (t.name || "subtitle").split("/").pop().replace(/\.[^.]+$/, "");
+        const suffix = mode === "ja_only" ? "ja" : mode === "bilingual" ? "bilingual" : "zh";
+        const fileName = `${baseName}.${suffix}.srt`;
+        const body = archiveSrtFor(t, mode);
+        res.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body),
+          "Content-Disposition": `attachment; filename="${fileName}"`,
+        });
+        res.end(body);
+        return;
+      }
       if (parts[2] === "result" || parts[2] === "result.srt") {
         const t = j.files[0];
         if (!t || t.status !== "done") return sendErr(404, "no result srt yet");
@@ -926,6 +979,31 @@ const server = http.createServer((req, res) => {
     }
     state.batchPaused.delete(bid);
     return send(200, { ok: true, batch_id: bid, canceled_jobs: canceledJobs, canceled_files: canceledFiles });
+  }
+
+  // ---- POST /jobs/<id>/archive/retranslate?index=N（归档仅重译：跳过识别，下一 tick 完成）----
+  if (req.method === "POST" && parts.length === 4 && parts[0] === "jobs"
+      && parts[2] === "archive" && parts[3] === "retranslate") {
+    const j = state.jobs.get(parts[1]);
+    if (!j) return sendErr(404, "job not found（任务不存在或已过期）");
+    const idx = Number(url.searchParams.get("index") || "0");
+    const t = j.files[idx];
+    if (!t) return sendErr(400, "index 超出任务文件范围");
+    const modes = Array.isArray(t.archive_modes) ? t.archive_modes : [];
+    if (!modes.length) return sendErr(409, "该任务没有可重译的归档（旧任务或未生成归档）");
+    if (t.status !== "done") return sendErr(409, "任务尚未完成，无法重译");
+    if (t.retranslate_state === "running") return sendErr(409, "该任务正在重译中，请稍候");
+    t.status = "running";
+    t.phase = "translating";
+    t.progress = 0;
+    t.message = "重译中";
+    t.phase_detail = "重译中";
+    t.retranslate_state = "running";
+    t.retranslate_error = null;
+    t.finished = null;
+    j.finished = null;
+    j.cancel_requested = false;
+    return send(202, { ok: true, job_id: j.id, index: idx, state: "running" });
   }
 
   // ---- POST /jobs/<id>/retry ----

@@ -80,9 +80,14 @@ export function jobRows(infos: JobSourceInfo[]): any[] {
           position_s: null,
           message: `${done}/${total}`,
           output_files: [],
+          task_index: 0,
+          archive_modes: [],
+          retranslate_state: null,
+          retranslate_error: null,
         });
       } else {
-        for (const t of files) {
+        for (let idx = 0; idx < files.length; idx++) {
+          const t = files[idx];
           rows.push({
             ...base,
             file: t?.name || "",
@@ -99,6 +104,11 @@ export function jobRows(infos: JobSourceInfo[]): any[] {
             message: t?.message || "",
             finished: t?.finished ?? null,
             output_files: t?.output_files || [],
+            // 归档导出/重译按行对应 job.files 序号定位
+            task_index: idx,
+            archive_modes: Array.isArray(t?.archive_modes) ? t.archive_modes : [],
+            retranslate_state: typeof t?.retranslate_state === "string" ? t.retranslate_state : null,
+            retranslate_error: typeof t?.retranslate_error === "string" ? t.retranslate_error : null,
           });
         }
       }

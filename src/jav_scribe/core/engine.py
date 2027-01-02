@@ -66,6 +66,10 @@ def job_from_dict(d: dict) -> "Job | None":
                     started=f.get("started"),
                     finished=f.get("finished"),
                     oom=bool(f.get("oom", False)),
+                    archive_dir=Path(str(f["archive_dir"])) if f.get("archive_dir") else None,
+                    archive_modes=[str(x) for x in (f.get("archive_modes") if isinstance(f.get("archive_modes"), list) else [])],
+                    retranslate_state=str(f.get("retranslate_state") or ""),
+                    retranslate_error=str(f.get("retranslate_error") or ""),
                 )
             )
         if not files or "id" not in d:
@@ -109,6 +113,9 @@ class Engine:
         # retry_job 放行的文件：resubmit 时豁免内嵌字幕判定（一次性）
         self._force_embedded: set[Path] = set()
         self._inflight_lock = threading.Lock()
+        # 归档仅重译：同一任务同一文件同时只允许一个重译线程（避免重复翻译互相覆盖）
+        self._retranslate_lock = threading.Lock()
+        self._retranslating: set[tuple[str, int]] = set()
         self._data_dir = Path(data_dir) if data_dir else None
         self._moss_cache = None
         self._moss_cache_lock = threading.Lock()
@@ -238,6 +245,152 @@ class Engine:
             return None
         self.log(f"[engine] 任务 {job_id} 重新生成 {len(paths)} 个文件")
         return self.submit(paths, source_kind=job.source_kind, label=job.label)
+
+    # ------------------------------------------------------------------
+    # 归档：仅重译（跳过识别，复用归档原文）
+    # ------------------------------------------------------------------
+    def _archive_path(self, job_id: str, task_index: int) -> Path | None:
+        """任务归档目录；未配置 data_dir 时返回 None（归档功能不启用）。"""
+        if self._data_dir is None:
+            return None
+        return self._data_dir / "outputs" / str(job_id) / f"{int(task_index):03d}"
+
+    def retranslate_task(self, job_id: str, task_index: int) -> Optional[dict[str, Any]]:
+        """按当前设置仅重译归档任务：跳过识别，后台重新翻译并原地更新归档与结果。
+
+        返回 ``{ok, state, task_index}``；job 不存在返回 None。
+        失败/取消时恢复 DONE 并保留原结果，仅在行上标记 retranslate_state。
+        """
+        job = self.job_by_id(job_id)
+        if job is None:
+            return None
+        if task_index < 0 or task_index >= len(job.files):
+            return {"ok": False, "state": "invalid_index", "task_index": task_index}
+        task = job.files[task_index]
+        if task.status != TaskStatus.DONE:
+            return {"ok": False, "state": "not_done", "task_index": task_index}
+        archive_dir = self._archive_path(job.id, task_index)
+        if archive_dir is None or not (archive_dir / "source.cues.json").is_file():
+            return {"ok": False, "state": "missing_archive", "task_index": task_index}
+        key = (job.id, task_index)
+        with self._retranslate_lock:
+            if key in self._retranslating:
+                return {"ok": False, "state": "running", "task_index": task_index}
+            self._retranslating.add(key)
+        task.status = TaskStatus.RUNNING
+        task.phase = TaskPhase.TRANSLATING
+        task.phase_detail = "重译中"
+        task.progress = 0.02
+        task.message = "重译中"
+        task.finished = None
+        task.eta_s = None
+        task.retranslate_state = "running"
+        task.retranslate_error = ""
+        job.finished = None
+        job.cancel_requested = False
+        self.log(f"[engine] 任务 {job.id} 第 {task_index + 1} 个文件开始仅重译（跳过识别）")
+        threading.Thread(
+            target=self._retranslate_worker,
+            args=(job, task, task_index),
+            name=f"retranslate-{job.id}-{task_index}",
+            daemon=True,
+        ).start()
+        return {"ok": True, "state": "running", "task_index": task_index}
+
+    def _retranslate_worker(self, job: Job, task: Task, task_index: int) -> None:
+        key = (job.id, task_index)
+        archive_dir = self._archive_path(job.id, task_index)
+        try:
+            from .moss.errors import JobCancelledError
+            from .moss.pipeline import archive_modes as _archive_modes
+            from .moss.pipeline import retranslate_archive_task
+
+            if archive_dir is None:
+                raise RuntimeError("归档目录不存在")
+
+            def progress(frac: float, detail: str) -> None:
+                task.progress = max(task.progress, min(0.99, float(frac)))
+                if detail:
+                    task.phase_detail = detail
+
+            result = retranslate_archive_task(
+                archive_dir, self.cfg, cache=self._get_moss_cache(), log=self.log,
+                cancel_check=lambda: bool(job.cancel_requested or self._stop_evt.is_set()),
+                on_progress=progress,
+            )
+            self._install_retranslate_output(job, task, result)
+            task.status = TaskStatus.DONE
+            task.phase = TaskPhase.DONE
+            task.progress = 1.0
+            task.message = "重译完成"
+            task.archive_modes = _archive_modes(archive_dir)
+            task.retranslate_state = ""
+            task.retranslate_error = ""
+            self.log(f"[engine] 任务 {job.id} 第 {task_index + 1} 个文件重译完成")
+        except Exception as exc:  # noqa: BLE001 - 单文件重译失败不得影响其它任务
+            from .moss.errors import JobCancelledError
+
+            task.status = TaskStatus.DONE
+            task.phase = TaskPhase.DONE
+            task.progress = 1.0
+            if isinstance(exc, JobCancelledError):
+                task.message = "重译已取消（保留原结果）"
+                task.retranslate_state = "canceled"
+                task.retranslate_error = ""
+                self.log(f"[engine] 任务 {job.id} 第 {task_index + 1} 个文件重译已取消")
+            else:
+                text = str(exc) or type(exc).__name__
+                task.message = f"重译失败（保留原结果）：{text[:300]}"
+                task.retranslate_state = "error"
+                task.retranslate_error = text[:500]
+                self.log(f"[engine] 任务 {job.id} 第 {task_index + 1} 个文件重译失败: {text[:300]}")
+        finally:
+            task.finished = time.time()
+            task.eta_s = None
+            with self._retranslate_lock:
+                self._retranslating.discard(key)
+            job.cancel_requested = False
+            job.finished = time.time()
+            self._save_jobs()
+
+    def _install_retranslate_output(self, job: Job, task: Task, result: dict[str, Any]) -> None:
+        """把重译结果按当前输出设置落位，替换本任务旧结果文件（保留导入源字幕）。"""
+        from .moss.srt import write_srt_file
+
+        mode = str(result.get("mode") or "")
+        lang = str(result.get("lang_tag") or self._output_lang_tag())
+        srt_text = str(result.get("srt") or "")
+        if not mode or not srt_text.strip():
+            raise RuntimeError("重译结果为空，已保留原输出")
+        tmp = task.source.with_name(f"{task.source.stem}.moss-{mode}.srt")
+        write_srt_file(tmp, srt_text)
+        sub_cfg = dict(self.cfg.get("subtitle") or {})
+        sub_cfg["conflict"] = "overwrite"  # 用户显式重译：覆盖本任务旧结果
+        marker_meta = self._marker_meta(task, job) if sub_cfg.get("marker", True) else None
+        res = finalize_one(
+            task.source, [tmp], sub_cfg, log=self.log, marker_meta=marker_meta,
+            sanitize=True, lang=lang,
+        )
+        if not res.final_paths:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(res.message or "重译结果写入失败")
+        old_files = list(task.output_files)
+        new_files = list(res.final_paths)
+        task.output_files = new_files
+        new_resolved = {p.resolve() for p in new_files}
+        protected = {task.source.resolve(), task.path.resolve()}
+        for p in old_files:
+            try:
+                rp = p.resolve()
+            except OSError:
+                continue
+            if rp in new_resolved or rp in protected:
+                continue
+            if p.is_file() and p.suffix.lower() == ".srt":
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # Cancel（用户主动取消：排队任务立即收尾；运行任务设标志，检查点协作中止）
@@ -823,6 +976,15 @@ class Engine:
             if dur:
                 task.duration_s = float(dur)
             task.output_files = [Path(result["out_path"])]
+            archive_dir = result.get("archive_dir")
+            task.archive_dir = Path(archive_dir) if archive_dir else None
+            modes = result.get("archive_modes")
+            if isinstance(modes, list) and modes:
+                task.archive_modes = [str(m) for m in modes]
+            elif task.archive_dir is not None:
+                from .moss.pipeline import archive_modes as _archive_modes
+
+                task.archive_modes = _archive_modes(task.archive_dir)
             self._finalize_task(task, str(result.get("lang_tag") or self._output_lang_tag()), job)
             task.status = TaskStatus.DONE
             task.message = "完成"

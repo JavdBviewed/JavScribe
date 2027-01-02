@@ -52,7 +52,7 @@ async function launch(userData: string): Promise<{ app: ElectronApp; page: impor
 }
 
 const mockPost = async (path: string, body?: unknown): Promise<void> => {
-  const r = await fetch(`http://127.0.0.1:8302/_mock/${path}`, {
+  const r = await fetch(`${MOCK}/_mock/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? "{}" : JSON.stringify(body),
