@@ -16,7 +16,7 @@
 // 不可与发版门禁全量跑并发。
 import {
   test, expect, goView, launchApp, waitForReady, makeScanDir,
-  mockJobs, mockReset, mockSeed, mockSpeed,
+  mockJobs, mockReset, mockSeed, mockSpeed, MOCK,
 } from "./helpers";
 import type { Page } from "@playwright/test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -107,7 +107,7 @@ async function setupInterrupted(
   const ids = (await mockJobs(request)).map((j: { id: string }) => j.id);
   const pkeys = await ledgerPkeys(page); // close 前快照：迁移/重启后键应稳定（不丢键）
   await app.close();
-  await request.post("http://127.0.0.1:8302/_mock/restart-jobs", { data: {} }); // 在途任务丢失，受理索引保留
+  await request.post(`${MOCK}/_mock/restart-jobs`, { data: {} }); // 在途任务丢失，受理索引保留
   const app2 = await launchApp(userData, opts.ffBin ? { JAVSCRIBE_FFMPEG: opts.ffBin } : {});
   const page2 = await app2.firstWindow();
   await waitForReady(page2);
@@ -182,7 +182,7 @@ test("S3：行级「重跑」——源文件仍在 → 重新提交新 job，旧
 test("受理响应丢失后重启：按请求 ID 对账，不创建第二个服务任务", async ({ userData, request }) => {
   writeFileSync(join(userData, "client-config.json"), JSON.stringify({ scan_min_size_mb: 0, extract_workers: 3, queue_cap: 3 }));
   await mockSpeed(request, { step: 0.005, tickMs: 500 });
-  await request.post("http://127.0.0.1:8302/_mock/lose-next-admission", { data: {} });
+  await request.post(`${MOCK}/_mock/lose-next-admission`, { data: {} });
   const app = await launchApp(userData);
   let pkey = "";
   let jobId = "";
@@ -202,8 +202,8 @@ test("受理响应丢失后重启：按请求 ID 对账，不创建第二个服�
     pkey = (await ledgerPkeys(page))[0];
     requestId = JSON.parse(readFileSync(join(userData, "ledger.json"), "utf8")).children[pkey].request_id;
   } finally { await app.close(); }
-  await request.post("http://127.0.0.1:8302/_mock/hide-jobs", { data: { hide: true } });
-  await request.post("http://127.0.0.1:8302/_mock/legacy-requests", { data: { legacy: true } });
+  await request.post(`${MOCK}/_mock/hide-jobs`, { data: { hide: true } });
+  await request.post(`${MOCK}/_mock/legacy-requests`, { data: { legacy: true } });
   const app2 = await launchApp(userData);
   try {
     const page = await app2.firstWindow();
@@ -216,16 +216,16 @@ test("受理响应丢失后重启：按请求 ID 对账，不创建第二个服�
     await page.locator(".job-row .led-rerun").click();
     await expect(page.locator("#toasts .toast.err", { hasText: "提交状态仍不确定" })).toBeVisible();
     expect(await ledgerPkeys(page)).toContain(pkey);
-    await request.post("http://127.0.0.1:8302/_mock/legacy-requests", { data: { legacy: false } });
+    await request.post(`${MOCK}/_mock/legacy-requests`, { data: { legacy: false } });
     await page.locator(".job-row .led-rerun").click();
     await expect(page.locator("#toasts .toast.ok", { hasText: "已重新提交" })).toBeVisible();
-    await request.post("http://127.0.0.1:8302/_mock/hide-jobs", { data: { hide: false } });
+    await request.post(`${MOCK}/_mock/hide-jobs`, { data: { hide: false } });
     expect((await mockJobs(request)).map((j: { id: string }) => j.id)).toEqual([jobId]);
     expect(await ledgerPkeys(page)).not.toContain(pkey);
   } finally {
     await app2.close();
-    await request.post("http://127.0.0.1:8302/_mock/hide-jobs", { data: { hide: false } });
-    await request.post("http://127.0.0.1:8302/_mock/legacy-requests", { data: { legacy: false } });
+    await request.post(`${MOCK}/_mock/hide-jobs`, { data: { hide: false } });
+    await request.post(`${MOCK}/_mock/legacy-requests`, { data: { legacy: false } });
   }
 });
 
@@ -347,7 +347,7 @@ test("S8：服务读不到本机路径时，中断重跑必须本机提取音轨
       await expect.poll(async () => (await mockJobs(request)).length, { timeout: 30_000 }).toBe(1);
       await expect(page.locator("#job-rerun-interrupted")).toBeHidden({ timeout: 15_000 });
       expect(await ledgerPkeys(page)).not.toContain(pkeys[0]);
-      const uploads = await (await request.get("http://127.0.0.1:8302/_mock/uploads")).json() as Array<{ ext: string }>;
+      const uploads = await (await request.get(`${MOCK}/_mock/uploads`)).json() as Array<{ ext: string }>;
       expect(uploads).toHaveLength(1);
       expect(uploads[0].ext).toBe("opus"); // 旧实现走 mp4 整片上传
     } finally { await app.close().catch(() => {}); }
@@ -393,20 +393,20 @@ test("S10：服务返回 201 但缺任务 ID，受理状态不确定时不盲目
     const { app, page, pkeys } = await setupInterrupted(request, userData, "S10", { all: false, ffBin: ff.bin });
     try {
       rmSync(join(userData, "audio-cache"), { recursive: true, force: true });
-      await request.post("http://127.0.0.1:8302/_mock/omit-job-id", { data: { enabled: true } });
+      await request.post(`${MOCK}/_mock/omit-job-id`, { data: { enabled: true } });
       const btn = page.locator("#job-rerun-interrupted");
       await btn.click();
       await expect(page.locator("#toasts .toast.err", { hasText: "状态不确定" })).toBeVisible({ timeout: 30_000 });
       await expect(btn).toBeEnabled();
       expect(await ledgerPkeys(page)).toContain(pkeys[0]);
       expect(await mockJobs(request)).toHaveLength(0);
-      const uploads = await (await request.get("http://127.0.0.1:8302/_mock/uploads")).json() as unknown[];
-      await request.post("http://127.0.0.1:8302/_mock/omit-job-id", { data: { enabled: false } });
+      const uploads = await (await request.get(`${MOCK}/_mock/uploads`)).json() as unknown[];
+      await request.post(`${MOCK}/_mock/omit-job-id`, { data: { enabled: false } });
       await btn.click();
       await expect(page.locator("#toasts .toast.err", { hasText: "状态仍不确定" })).toBeVisible({ timeout: 30_000 });
       expect(await ledgerPkeys(page)).toContain(pkeys[0]);
       expect(await mockJobs(request)).toHaveLength(0);
-      expect(await (await request.get("http://127.0.0.1:8302/_mock/uploads")).json()).toHaveLength(uploads.length);
+      expect(await (await request.get(`${MOCK}/_mock/uploads`)).json()).toHaveLength(uploads.length);
     } finally { await app.close().catch(() => {}); }
   } finally { rmSync(ff.dir, { recursive: true, force: true }); }
 });
@@ -426,12 +426,12 @@ test("S11：未提交占位行重试须确认任务 ID 后才清占位", async (
     await goView(page, "jobs");
     const retry = page.locator(".job-row .ghost-retry");
     await expect(retry).toBeVisible({ timeout: 20_000 });
-    await request.post("http://127.0.0.1:8302/_mock/omit-job-id", { data: { enabled: true } });
+    await request.post(`${MOCK}/_mock/omit-job-id`, { data: { enabled: true } });
     await retry.click();
     await expect(page.locator("#toasts .toast.err", { hasText: "任务 ID" })).toBeVisible({ timeout: 20_000 });
     await expect(retry).toBeEnabled();
     expect(await mockJobs(request)).toHaveLength(0);
-    await request.post("http://127.0.0.1:8302/_mock/omit-job-id", { data: { enabled: false } });
+    await request.post(`${MOCK}/_mock/omit-job-id`, { data: { enabled: false } });
     await retry.click();
     await expect(page.locator("#toasts .toast.ok", { hasText: "已重新提交" })).toBeVisible({ timeout: 20_000 });
     await expect(retry).toHaveCount(0);

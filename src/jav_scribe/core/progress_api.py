@@ -12,6 +12,9 @@ Endpoints (all JSON unless noted):
                                    不带参数行为逐字节不变
   GET  /jobs/<id>              -> job detail (per-file status/progress/position)
   GET  /jobs/<id>/result       -> raw bytes of the primary finished SRT
+  GET  /jobs/<id>/archive      -> 归档模式列表 [&index=N]（available/modes/cue_count）
+  GET  /jobs/<id>/archive/<m>  -> 归档指定模式 SRT（zh / bilingual / ja_only；&index=N）
+  POST /jobs/<id>/archive/retranslate?index=N -> 按当前设置仅重译（跳过识别）
   POST /jobs/<id>/retry       -> re-queue SKIPPED files (force regenerate)
   POST /jobs/<id>/cancel      -> cancel queued (instant) / running (cooperative) job
   PUT  /upload?source=<name>   -> body = audio bytes; stored content-addressed
@@ -467,6 +470,34 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _job_stem(self, job: "Job") -> str:
+        """结果文件名主名：优先上传时的原始视频名，其次真实影片/文件，回退任务 id。"""
+
+        name: Optional[str] = None
+        label = (job.label or "").strip()
+        if label and not label.startswith("文件夹扫描"):
+            cand = Path(label).name
+            if Path(cand).suffix:
+                name = cand
+        if name is None:
+            for t in job.files:
+                if t.path.suffix.lstrip(".").lower() in VIDEO_EXTS:
+                    name = t.path.name
+                    break
+        if name is None and job.files:
+            name = job.files[0].path.name
+        raw = Path(name or "result")
+        if raw.suffix.lower() == ".srt":
+            # 导入的 `foo.ja.srt` 落位为 `foo.zh.srt`，下载名同样不叠语言后缀
+            from .finalize import subtitle_stem
+
+            stem = subtitle_stem(raw)
+        else:
+            stem = raw.stem
+        if re.fullmatch(r"[0-9a-f]{40}", stem):
+            stem = job.id
+        return stem
+
     def _result_disposition(self, job: "Job") -> str:
         """Content-Disposition with the source-video name (not the task id).
 
@@ -486,26 +517,99 @@ class _Handler(BaseHTTPRequestHandler):
                 lang = str(fn() or "zh")
             else:
                 lang = str((self.engine.cfg.get("subtitle") or {}).get("lang_tag") or "zh")
-        name: Optional[str] = None
-        label = (job.label or "").strip()
-        if label and not label.startswith("文件夹扫描"):
-            cand = Path(label).name
-            if Path(cand).suffix:
-                name = cand
-        if name is None:
-            for t in job.files:
-                if t.path.suffix.lstrip(".").lower() in VIDEO_EXTS:
-                    name = t.path.name
-                    break
-        if name is None and job.files:
-            name = job.files[0].path.name
-        stem = Path(name or "result").stem
-        if re.fullmatch(r"[0-9a-f]{40}", stem):
-            stem = job.id
+        stem = self._job_stem(job)
         base = f"{stem}.{lang}.srt" if lang not in ("", "none") else f"{stem}.srt"
         ascii_stem = base if base.isascii() else f"{job.id}.srt"
         quoted = urllib.parse.quote(base)
         return f'attachment; filename="{ascii_stem}"; filename*=UTF-8\'\'{quoted}'
+
+    # ------------------------------------------------------------------
+    # 归档：列出模式 / 换模式导出 / 仅重译（跳过识别）
+    # ------------------------------------------------------------------
+    def _archive_dir_for(self, job: "Job", index: int) -> Optional[Path]:
+        """任务归档目录（与 pipeline.archive_dir_for 同口径；无 data_dir 返回 None）。"""
+        data_dir = getattr(self.engine, "_data_dir", None)
+        if data_dir is None:
+            jobs_path = getattr(self.engine, "_jobs_path", None)
+            data_dir = Path(jobs_path).parent if jobs_path else None
+        if data_dir is None:
+            return None
+        return Path(data_dir) / "outputs" / str(job.id) / f"{index:03d}"
+
+    @staticmethod
+    def _archive_index(q: dict[str, list[str]]) -> Optional[int]:
+        raw = (q.get("index") or ["0"])[0]
+        try:
+            idx = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return idx if idx >= 0 else None
+
+    def _archive_disposition(self, job: "Job", mode: str) -> str:
+        """归档导出的文件名：中文=语言标签、双语=bilingual、仅日文=ja。"""
+        lang_tag = str((self.engine.cfg.get("subtitle") or {}).get("lang_tag") or "zh")
+        if mode == "bilingual":
+            suffix = "bilingual"
+        elif mode == "ja_only":
+            suffix = "ja"
+        else:
+            suffix = lang_tag if lang_tag not in ("", "none") else ""
+        stem = self._job_stem(job)
+        base = f"{stem}.{suffix}.srt" if suffix else f"{stem}.srt"
+        ascii_base = base if base.isascii() else (
+            f"{job.id}.{suffix}.srt" if suffix else f"{job.id}.srt"
+        )
+        quoted = urllib.parse.quote(base)
+        return f'attachment; filename="{ascii_base}"; filename*=UTF-8\'\'{quoted}'
+
+    def _send_archive(self, job: "Job", mode: str) -> None:
+        """GET /jobs/<id>/archive[/<mode>]?index=N：列模式或下载指定模式 SRT。"""
+        from .moss import pipeline as moss_pipeline
+
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        idx = self._archive_index(q)
+        if idx is None:
+            self._send(400, {"ok": False, "error": "index 参数非法"})
+            return
+        if idx >= len(job.files):
+            self._send(400, {"ok": False, "error": "index 超出任务文件范围"})
+            return
+        adir = self._archive_dir_for(job, idx)
+        modes = moss_pipeline.archive_modes(adir) if adir else []
+        if not mode:
+            meta = moss_pipeline.read_archive_meta(adir) if adir and modes else {}
+            cue_count: Optional[int] = None
+            if adir and modes:
+                try:
+                    cue_count = len(moss_pipeline.load_archive_cues(adir))
+                except RuntimeError:
+                    cue_count = None
+            payload: dict[str, Any] = {
+                "ok": True,
+                "job_id": job.id,
+                "index": idx,
+                "available": bool(modes),
+                "modes": modes,
+                "cue_count": cue_count,
+                "meta": {
+                    "source": meta.get("source"),
+                    "mode": meta.get("mode"),
+                    "target_lang": meta.get("target_lang"),
+                    "created": meta.get("created"),
+                    "updated": meta.get("updated"),
+                } if meta else {},
+            }
+            self._send(200, payload)
+            return
+        if mode not in moss_pipeline.MODES:
+            self._send(404, {"ok": False, "error": "未知归档模式（支持 zh / bilingual / ja_only）"})
+            return
+        data = moss_pipeline.read_archive_srt(adir, mode) if adir else None
+        if data is None:
+            self._send(404, {"ok": False, "error": "该任务归档中没有这个模式"})
+            return
+        self._send(200, data, "text/plain",
+                   extra={"Content-Disposition": self._archive_disposition(job, mode)})
 
 
     def _guard(self, check_token: bool = True) -> bool:
@@ -719,6 +823,10 @@ class _Handler(BaseHTTPRequestHandler):
             job = self.engine.job_by_id(parts[1])
             if job is None:
                 self._send(404, {"ok": False, "error": "job not found"})
+                return
+            if len(parts) >= 3 and parts[2] == "archive":
+                # GET /jobs/<id>/archive[/<mode>]?index=N：归档模式列表 / 模式 SRT 下载
+                self._send_archive(job, parts[3] if len(parts) > 3 else "")
                 return
             if len(parts) >= 3 and parts[2] in ("result", "result.srt"):
                 data = self.engine.result_srt_bytes(job)
@@ -1025,6 +1133,48 @@ class _Handler(BaseHTTPRequestHandler):
                 )
                 return {"ok": True, "job_id": job.id, "files": len(files)}
             self._admit(token, fingerprint, create)
+            return
+        if len(parts) == 4 and parts[0] == "jobs" and parts[2] == "archive" and parts[3] == "retranslate":
+            # POST /jobs/<id>/archive/retranslate?index=N：按当前设置仅重译（跳过识别）
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            idx = self._archive_index(q)
+            job = self.engine.job_by_id(parts[1])
+            if job is None:
+                self._send(404, {"ok": False, "error": "job not found（任务不存在或已过期）"})
+                return
+            if idx is None:
+                self._send(400, {"ok": False, "error": "index 参数非法"})
+                return
+            if idx >= len(job.files):
+                self._send(400, {"ok": False, "error": "index 超出任务文件范围"})
+                return
+            adir = self._archive_dir_for(job, idx)
+            if adir is None or not (adir / "source.cues.json").is_file():
+                self._send(409, {"ok": False, "error": "该任务没有可重译的归档（旧任务或未生成归档）"})
+                return
+            retranslate = getattr(self.engine, "retranslate_task", None)
+            if retranslate is None:
+                self._send(501, {"ok": False, "error": "当前核心版本不支持仅重译翻译"})
+                return
+            try:
+                result = retranslate(job.id, idx)
+            except Exception as ex:  # noqa: BLE001 - 启动失败回可读错误
+                self._send(500, {"ok": False, "error": f"重译启动失败：{ex}"})
+                return
+            if result is None:
+                self._send(404, {"ok": False, "error": "job not found（任务不存在或已过期）"})
+                return
+            if not result.get("ok"):
+                state = str(result.get("state") or "")
+                messages = {
+                    "running": "该任务正在重译中，请稍候",
+                    "not_done": "任务尚未完成，无法重译",
+                    "missing_archive": "该任务没有可重译的归档（旧任务或未生成归档）",
+                    "invalid_index": "index 超出任务文件范围",
+                }
+                self._send(409, {"ok": False, "error": messages.get(state, "无法开始重译")})
+                return
+            self._send(202, {"ok": True, "job_id": job.id, "index": idx, "state": "running"})
             return
         if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "retry":
             if self.engine.job_by_id(parts[1]) is None:

@@ -840,6 +840,43 @@ a.tag.tag-up:hover { transform: translate(1px, -1px); box-shadow: 0 2px 6px rgba
 .dl-btn.rerun { border-color: var(--line-strong); color: var(--muted); }
 .dl-btn.rerun:hover { border-color: var(--accent); color: var(--accent); box-shadow: 0 3px 10px -3px var(--accent); }
 .dl-btn.rerun:disabled { opacity: 0.6; cursor: default; box-shadow: none; }
+/* ---------- 任务行「···」归档菜单（导出三模式 / 按当前设置仅重译） ---------- */
+.dl-btn.job-more { border-color: var(--line-strong); color: var(--fg); background: var(--surface-2); padding: 4px 9px; line-height: 1.2; letter-spacing: 1px; }
+.dl-btn.job-more:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); box-shadow: 0 3px 10px -3px var(--accent); }
+.job-menu {
+  position: fixed;
+  z-index: 95;
+  min-width: 196px;
+  max-width: 280px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: var(--shadow-lift);
+}
+.job-menu-title { padding: 5px 8px 6px; font-size: 11px; letter-spacing: 0.08em; color: var(--muted); }
+.job-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.job-menu-item:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.job-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.job-menu-item .hint { font-size: 10.5px; color: var(--muted); }
+.job-menu-sep { height: 1px; margin: 5px 4px; background: var(--line); }
+.job-menu-note { padding: 5px 8px 3px; font-size: 11px; line-height: 1.55; color: var(--muted); white-space: normal; }
 .retried-note { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
 /* ---------- empty states ---------- */

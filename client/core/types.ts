@@ -72,6 +72,13 @@ export interface ClientConfig {
 export interface JobRow {
   engine: string;
   job_id?: string | null;
+  /** 该行对应 job.files 中的序号（归档导出/重译用；无文件摘要行为 0） */
+  task_index?: number;
+  /** 归档可导出的模式（zh / bilingual / ja_only；旧任务或未归档 = 空数组） */
+  archive_modes?: string[];
+  /** 归档仅重译状态：running / error / canceled（空=无） */
+  retranslate_state?: string | null;
+  retranslate_error?: string | null;
   label?: string;
   file?: string;
   state?: string | null;
@@ -126,6 +133,23 @@ export interface JobRow {
   request_id?: string | null;
   /** 主任务暂停前的状态备份（「继续」时还原；renderer 态字段） */
   _prevStatus?: string;
+}
+
+/** GET /jobs/<id>/archive?index=N：任务归档可用模式与元信息 */
+export interface ArchiveInfo {
+  ok: boolean;
+  job_id: string;
+  index: number;
+  available: boolean;
+  modes: string[];
+  cue_count?: number | null;
+  meta?: {
+    source?: string | null;
+    mode?: string | null;
+    target_lang?: string | null;
+    created?: number | null;
+    updated?: number | null;
+  };
 }
 
 /** GET /api/uploads/{id}：提取→派发 两阶段任务 */

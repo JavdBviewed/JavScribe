@@ -63,6 +63,10 @@ class Task:
     lang_tag: str = ""
     output_mode: str = ""
     conflict: str = ""
+    archive_dir: Path | None = None  # MOSS 归档目录（outputs/<job_id>/<序号>）
+    archive_modes: list[str] = field(default_factory=list)  # 归档内可导出的模式（zh/bilingual/ja_only）
+    retranslate_state: str = ""  # 归档仅重译状态："" | running | error | canceled
+    retranslate_error: str = ""  # 最近一次仅重译失败原因
 
     @property
     def source(self) -> Path:
@@ -90,6 +94,10 @@ class Task:
             "lang_tag": self.lang_tag,
             "output_mode": self.output_mode,
             "conflict": self.conflict,
+            "archive_dir": str(self.archive_dir) if self.archive_dir else None,
+            "archive_modes": list(self.archive_modes),
+            "retranslate_state": self.retranslate_state,
+            "retranslate_error": self.retranslate_error,
         }
 
 

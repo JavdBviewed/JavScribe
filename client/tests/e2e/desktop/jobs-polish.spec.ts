@@ -101,12 +101,12 @@ test("F4：批量按钮按选中行状态启用/禁用", async ({ page, request 
   expectBulk(page, { pause: true, resume: false, retry: true, cancel: true });
 });
 
-test("F5：done 行操作列 2 按钮单行（缩标签后不折行）", async ({ page, request }) => {
+test("F5：done 行操作列 3 按钮单行（缩标签后不折行）", async ({ page, request }) => {
   await seedAndReload(page, { n: 1, status: "done" }, request, "p-done");
   const acts = page.locator(".job-row .job-actions > *");
-  await expect(acts).toHaveCount(2); // 下载 / 预览
+  await expect(acts).toHaveCount(3); // 下载 / 预览 / 更多（归档导出与重译）
   const tops: number[] = [];
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     const b = (await acts.nth(i).boundingBox())!;
     tops.push(b.y);
   }

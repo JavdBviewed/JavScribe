@@ -16,7 +16,16 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const MOCK = "http://127.0.0.1:8302";
+// 端口隔离：与 playwright.desktop.config.ts 同一口径（JAVSCRIBE_E2E_PORT_BASE 平移 mock 端口）
+const portBase = Number(process.env.JAVSCRIBE_E2E_PORT_BASE || 0);
+const e2ePort = (n: number): number =>
+  Number.isFinite(portBase) && portBase > 0 ? portBase + (n - 8300) : n;
+const MOCK_PORT = e2ePort(8302);
+const UPDATE_FEED_PORT = e2ePort(8304);
+const UPDATE_GITHUB_PORT = e2ePort(8306);
+export const MOCK = `http://127.0.0.1:${MOCK_PORT}`;
+const UPDATE_FEED = `http://127.0.0.1:${UPDATE_FEED_PORT}/`;
+const UPDATE_GITHUB_BASE = `http://127.0.0.1:${UPDATE_GITHUB_PORT}`;
 export const MOCK_KEY = "mock-key-123";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../");
 // 客户端版本（package.json 单一事实源；#health / #foot-ver 的版本来自 main 的 app.getVersion()）
@@ -137,7 +146,7 @@ export async function launchApp(
       // watch e2e 提速：最小轮询间隔 300ms（生产默认 5000ms；不启用 watch 的 test 无感）
       JAVSCRIBE_WATCH_MIN_POLL_MS: "300",
       // 服务端新版本检查指向本地 mock-github（8306），e2e 零外网；3s 间隔便于用例内切换 Release
-      JAVSCRIBE_UPDATE_GITHUB_BASE: "http://127.0.0.1:8306",
+      JAVSCRIBE_UPDATE_GITHUB_BASE: UPDATE_GITHUB_BASE,
       JAVSCRIBE_UPDATE_INTERVAL_S: "3",
       // 外链（target=_blank）交系统浏览器：记录实际交出的 URL 供 t-call openedExternal 断言
       JAVSCRIBE_OPEN_EXTERNAL_CAPTURE: "1",
@@ -185,10 +194,10 @@ export async function launchPackedApp(userData: string, extraEnv: Record<string,
       JAVSCRIBE_CLIENT_USERDATA: userData,
       JAVSCRIBE_ENGINES: `mock=${MOCK}`,
       JAVSCRIBE_CLIENT_FRAMELESS: "1",
-      JAVSCRIBE_UPDATE_FEED: "http://127.0.0.1:8304/",
+      JAVSCRIBE_UPDATE_FEED: UPDATE_FEED,
       JAVSCRIBE_NO_UPDATE_RELUNCH: "1",
       // 服务端新版本检查指向本地 mock-github（8306），e2e 零外网
-      JAVSCRIBE_UPDATE_GITHUB_BASE: "http://127.0.0.1:8306",
+      JAVSCRIBE_UPDATE_GITHUB_BASE: UPDATE_GITHUB_BASE,
       JAVSCRIBE_UPDATE_INTERVAL_S: "3",
       // 外链（target=_blank）交系统浏览器：记录实际交出的 URL 供 t-call openedExternal 断言
       JAVSCRIBE_OPEN_EXTERNAL_CAPTURE: "1",
