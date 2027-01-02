@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 import tempfile
 import urllib.request
@@ -57,7 +56,9 @@ def _ready(base: str) -> dict:
 
 
 def _expect_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None
+    from jav_scribe.core.ffmpeg_tools import resolve_ffmpeg
+
+    return resolve_ffmpeg() is not None
 
 
 def test_all_ready() -> None:

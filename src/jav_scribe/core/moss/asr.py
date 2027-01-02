@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .. import providers as provider_lib
+from ..ffmpeg_tools import resolve_ffmpeg
 from .cache import MossCache
 from .chunking import analyze_wav_energy, plan_chunk_cuts_detailed, plan_wav_chunk_specs
 from .errors import JobCancelledError
@@ -34,9 +35,12 @@ def _check_cancel(cancel_check: Optional[Callable[[], bool]]) -> None:
 def decode_to_wav(source: Path, out_wav: Path, *, cancel_check: Optional[Callable[[], bool]] = None,
                   log: Optional[Callable[[str], None]] = None) -> None:
     """任意音视频 → 16 kHz 单声道 16-bit PCM WAV。"""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = resolve_ffmpeg()
     if not ffmpeg:
-        raise RuntimeError("未找到 ffmpeg（需要它解码音轨，请安装并加入 PATH）")
+        raise RuntimeError(
+            "未找到 ffmpeg（需要它解码音轨）：请安装 ffmpeg 并加入 PATH，"
+            "或通过 JAVSCRIBE_FFMPEG 指定可执行文件"
+        )
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -102,11 +106,12 @@ def encode_chunk_bytes(wav_bytes: bytes, audio_format: str) -> bytes:
     fmt = resolve_audio_format(audio_format)
     if fmt == "wav":
         return wav_bytes
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = resolve_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(
             f"未找到 ffmpeg：上传音频格式 {fmt} 需要 ffmpeg 转码；"
-            "请安装 ffmpeg 并加入 PATH，或把 transcribe.audio_format 改回 wav"
+            "请安装 ffmpeg 并加入 PATH、通过 JAVSCRIBE_FFMPEG 指定，"
+            "或把 transcribe.audio_format 改回 wav"
         )
     if fmt == "flac":
         codec = ["-c:a", "flac", "-compression_level", "5", "-f", "flac"]

@@ -22,7 +22,7 @@ try {
   await build({ entryPoints: [tsSrc], bundle: true, format: "cjs", outfile: out, logLevel: "silent" });
   const mod = await import(`file://${out}`);
   const ex = mod.default ?? mod;
-  const { pickJobDetail, jobRows } = ex;
+  const { pickJobDetail, jobRows, activeJobCount } = ex;
 
   const summary = (id = "j1", state = "running") => ({ id, label: "j1", state, total: 2, done: 1 });
   const NOT_FOUND_BODY = { ok: false, error: "job not found: j1" };
@@ -123,7 +123,17 @@ try {
   }
   console.log("ok 6 - jobRows batch_paused 归属");
 
-  console.log("job-rows.test: 6/6 组断言全过");
+  console.log("ok 6 - jobRows batch_paused 归属");
+
+  // ---------- activeJobCount：翻译阶段计入「进行中」 ----------
+  {
+    assert.equal(activeJobCount({ queued: 1, extracting: 1, transcribing: 1, translating: 2 }), 5);
+    assert.equal(activeJobCount({ queued: 0, extracting: 0, transcribing: 0, translating: 1 }), 1,
+      "只有翻译阶段也计入进行中");
+  }
+  console.log("ok 7 - activeJobCount 含翻译阶段");
+
+  console.log("job-rows.test: 7/7 组断言全过");
 } finally {
   await rm(tmp, { recursive: true, force: true });
 }

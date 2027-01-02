@@ -1095,19 +1095,22 @@ function startDesktopScan(task: DesktopScanRecord): void {
 // ffmpeg 本地提音轨（spawn，stderr time=/Duration: 算进度）
 // ---------------------------------------------------------------------------
 
-function findFfmpeg(): string | null {
-  const env = process.env.JAVSCRIBE_FFMPEG;
-  if (env && fs.existsSync(env)) return env;
-  const name = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
-  // 打包资源位：extraResources 在三种形态（NSIS/portable/AppImage+deb）下都落在
-  // process.resourcesPath；win 安装目录下 exe 旁的 resources/ 作兜底（布局等价）
-  const cands = [
-    path.join(process.resourcesPath, name),
-    path.join(path.dirname(app.getPath("exe")), "resources", name),
-  ];
-  for (const res of cands) if (fs.existsSync(res)) return res;
-  const paths = (process.env.PATH || "").split(path.delimiter);
-  for (const p of paths) {
+function toolBinaryName(tool: "ffmpeg" | "ffprobe"): string {
+  return process.platform === "win32" ? `${tool}.exe` : tool;
+}
+
+/** 随包资源位：extraResources 在三种形态（NSIS/portable/AppImage+deb）下都落在
+ *  process.resourcesPath；win 安装目录下 exe 旁的 resources/ 作兜底（布局等价） */
+function resourceToolCandidates(name: string): string[] {
+  const out: string[] = [];
+  if (process.resourcesPath) out.push(path.join(process.resourcesPath, name));
+  out.push(path.join(path.dirname(app.getPath("exe")), "resources", name));
+  return out;
+}
+
+/** 在 PATH 中查找可执行文件（仅接受普通文件） */
+function whichTool(name: string): string | null {
+  for (const p of (process.env.PATH || "").split(path.delimiter)) {
     if (!p) continue;
     const cand = path.join(p, name);
     try {
@@ -1117,6 +1120,19 @@ function findFfmpeg(): string | null {
     }
   }
   return null;
+}
+
+function findFfmpeg(): string | null {
+  const env = process.env.JAVSCRIBE_FFMPEG;
+  if (env && fs.existsSync(env)) return env;
+  const name = toolBinaryName("ffmpeg");
+  const envDir = process.env.JAVSCRIBE_FFMPEG_DIR;
+  if (envDir) {
+    const cand = path.join(envDir, name);
+    if (fs.existsSync(cand)) return cand;
+  }
+  for (const res of resourceToolCandidates(name)) if (fs.existsSync(res)) return res;
+  return whichTool(name);
 }
 
 // ---------------------------------------------------------------------------
@@ -3707,7 +3723,13 @@ const embedProbeCache = new Map<string, EmbeddedSub[]>();
 const EMBED_CACHE_MAX = 256;
 
 function findFfprobe(): string | null {
-  const name = process.platform === "win32" ? "ffprobe.exe" : "ffprobe";
+  const name = toolBinaryName("ffprobe");
+  // 与核心 ffmpeg_tools 的解析顺序保持一致：JAVSCRIBE_FFMPEG 同目录 → JAVSCRIBE_FFMPEG_DIR → PATH
+  const envBin = process.env.JAVSCRIBE_FFMPEG;
+  if (envBin && fs.existsSync(envBin)) {
+    const cand = path.join(path.dirname(envBin), name);
+    if (fs.existsSync(cand)) return cand;
+  }
   const envDir = process.env.JAVSCRIBE_FFMPEG_DIR;
   if (envDir) {
     const cand = path.join(envDir, name);
@@ -3718,16 +3740,8 @@ function findFfprobe(): string | null {
     const cand = path.join(path.dirname(ffmpeg), name);
     if (fs.existsSync(cand)) return cand;
   }
-  for (const p of (process.env.PATH || "").split(path.delimiter)) {
-    if (!p) continue;
-    const cand = path.join(p, name);
-    try {
-      if (fs.statSync(cand).isFile()) return cand;
-    } catch {
-      /* 不存在 */
-    }
-  }
-  return null;
+  for (const res of resourceToolCandidates(name)) if (fs.existsSync(res)) return res;
+  return whichTool(name);
 }
 
 function probeEmbeddedSubsCached(
@@ -4311,22 +4325,38 @@ function lsKillTree(pid: number, force: boolean): void {
   }
 }
 
+/** 本地核心日志文件：主进程与核心共用 userData/local-serve.log */
+function localServeLogFile(): string {
+  return path.join(app.getPath("userData"), "local-serve.log");
+}
+
+/** 拉起本地核心的环境：显式传 ffmpeg 位置与日志文件（干净机器没有系统 ffmpeg）。 */
+function localServeSpawnEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, JAVSCRIBE_SERVE_LOG: localServeLogFile() };
+  const ffmpeg = findFfmpeg();
+  if (ffmpeg) {
+    env.JAVSCRIBE_FFMPEG = ffmpeg;
+    env.JAVSCRIBE_FFMPEG_DIR = path.dirname(ffmpeg);
+  }
+  return env;
+}
+
 function lsSpawn(): void {
   try {
     // serve_launcher 约定：首参是 flag 时自动补 serve 子命令
     const args = ["--host", "127.0.0.1", "--port", String(lsState.port)];
     const env = {
-      ...process.env,
+      ...localServeSpawnEnv(),
       JAVSCRIBE_LOCAL_TOKEN: lsToken,
       JAVSCRIBE_CLIENT_VERSION: app.getVersion(),
     };
     let child: ChildProcess;
     if (process.platform === "win32") {
-      // 窗口态 exe 无控制台：日志由 serve_launcher 重定向到 ~/.jav_scribe/serve.log
+      // 窗口态 exe 无控制台：serve_launcher 按 JAVSCRIBE_SERVE_LOG 写日志（主进程读同一文件）
       child = spawn(lsState.cmd, args, { detached: true, stdio: "ignore", windowsHide: true, env });
     } else {
-      // 冻结态 exe 自带日志重定向；dev/脚本形态落 userData/local-serve.log
-      const log = fs.openSync(path.join(app.getPath("userData"), "local-serve.log"), "a");
+      // 日志统一落 userData/local-serve.log；冻结态 exe 也按 JAVSCRIBE_SERVE_LOG 写同一文件
+      const log = fs.openSync(localServeLogFile(), "a");
       child = spawn(lsState.cmd, args, { detached: true, stdio: ["ignore", log, log], env });
       // 父进程必须立刻 close：子进程已 dup 该 fd；留着会占住 libuv 句柄表，主进程事件循环永不排空
       fs.closeSync(log);
@@ -4455,11 +4485,15 @@ function pruneOldLogs(): void {
   } catch { /* 目录不可读：跳过 */ }
 }
 
-/** 内嵌 serve 日志文件路径：win=serve_launcher 重定向到 ~/.jav_scribe/serve.log；posix dev 形态=userData/local-serve.log */
+/** 内嵌 serve 日志文件路径：主进程拉起核心时经 JAVSCRIBE_SERVE_LOG 统一为
+ *  userData/local-serve.log；win 手动启动的冻结核心仍可能写 ~/.jav_scribe/serve.log，作兜底。 */
 function serveLogPath(): string | null {
-  const cands = process.platform === "win32"
-    ? [path.join(os.homedir(), ".jav_scribe", "serve.log")]
-    : [path.join(app.getPath("userData"), "local-serve.log")];
+  const envLog = (process.env.JAVSCRIBE_SERVE_LOG || "").trim();
+  const cands = [
+    ...(envLog ? [envLog] : []),
+    localServeLogFile(),
+  ];
+  if (process.platform === "win32") cands.push(path.join(os.homedir(), ".jav_scribe", "serve.log"));
   for (const c of cands) {
     try {
       if (fs.lstatSync(c).isFile()) return c;

@@ -26,6 +26,7 @@ from typing import Any, Optional
 
 from ..constants import APP_VERSION, CONFIG_DIR_NAME
 from . import providers as provider_lib
+from .ffmpeg_tools import resolve_ffmpeg
 
 # 磁盘告警线：字幕任务需要临时 WAV（2.5h 影片约 300MB）与缓存，低于 5GB 提醒
 _DISK_WARN_GB = 5.0
@@ -49,10 +50,11 @@ def _data_root() -> Path:
 
 
 def _check_ffmpeg(cfg: dict[str, Any]) -> dict:
-    exe = shutil.which("ffmpeg")
+    exe = resolve_ffmpeg()
     if exe:
         return _item("ffmpeg", "ffmpeg", "ok", exe, required=True)
-    return _item("ffmpeg", "ffmpeg", "fail", "PATH 中未找到 ffmpeg", required=True)
+    return _item("ffmpeg", "ffmpeg", "fail",
+                 "未找到 ffmpeg（已检查 JAVSCRIBE_FFMPEG、随包资源与 PATH）", required=True)
 
 
 def _check_disk(cfg: dict[str, Any]) -> dict:

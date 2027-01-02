@@ -44,6 +44,30 @@ function isJobLike(job: unknown): job is Record<string, unknown> {
   return true;
 }
 
+/** 任务筛选条各桶计数（键名与 FILTERS 的 data-f 一一对应；index 签名供按桶名累加） */
+export interface JobFilterCounts {
+  all: number;
+  active: number;
+  queued: number;
+  extracting: number;
+  transcribing: number;
+  translating: number;
+  done: number;
+  skipped: number;
+  failed: number;
+  paused: number;
+  interrupted: number;
+  [bucket: string]: number;
+}
+
+/** 任务筛选「进行中」汇总：排队 + 提取 + 转写 + 翻译四桶之和。
+ *  与筛选 active 判定（queued / extracting / transcribing / translating）同口径。 */
+export function activeJobCount(
+  counts: Pick<JobFilterCounts, "queued" | "extracting" | "transcribing" | "translating">,
+): number {
+  return counts.queued + counts.extracting + counts.transcribing + counts.translating;
+}
+
 /** 引擎快照列表 → 任务行（running 优先 + created 降序，等价 web 端排序） */
 export function jobRows(infos: JobSourceInfo[]): any[] {
   const rows: any[] = [];

@@ -163,13 +163,14 @@ def test_audio_format_changes_cache_signature(tmp_path, monkeypatch):
 
 
 def test_missing_ffmpeg_keeps_wav_and_explains(tmp_path, monkeypatch):
-    monkeypatch.setattr(asr_mod.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(asr_mod, "resolve_ffmpeg", lambda: None)
     assert asr_mod.encode_chunk_bytes(b"RIFFxxxx", "wav") == b"RIFFxxxx"
     with pytest.raises(RuntimeError) as ei:
         asr_mod.encode_chunk_bytes(b"RIFFxxxx", "flac")
     msg = str(ei.value)
     assert "ffmpeg" in msg
     assert "transcribe.audio_format" in msg
+    assert "JAVSCRIBE_FFMPEG" in msg
     # 未知格式回落 wav（保持旧行为）
     assert asr_mod.resolve_audio_format("ogg") == "wav"
     assert asr_mod.resolve_audio_format(None) == "wav"

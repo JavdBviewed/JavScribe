@@ -16,13 +16,13 @@ ffprobe 缺失/失败（损坏容器等）一律按「无内嵌字幕」处理�
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import subprocess
 import threading
 from pathlib import Path
 from typing import Callable, Optional
+
+from .ffmpeg_tools import resolve_ffprobe
 
 # 只认这些字幕 codec；排除 timed_text / dvd_subtitle 等边角轨
 SUBTITLE_CODECS = frozenset({
@@ -41,25 +41,13 @@ _ffprobe_path: Optional[str] = None
 
 
 def _resolve_ffprobe() -> Optional[str]:
-    """PATH -> JAVSCRIBE_FFMPEG_DIR/ffprobe -> JAVSCRIBE_FFMPEG 同目录。"""
+    """ffprobe 路径：JAVSCRIBE_FFMPEG 同目录 → JAVSCRIBE_FFMPEG_DIR → PATH（见 ffmpeg_tools）。"""
     global _ffprobe_resolved, _ffprobe_path
     if _ffprobe_resolved:
         return _ffprobe_path
-    name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
-    cand = shutil.which(name)
-    if not cand:
-        env_dir = os.environ.get("JAVSCRIBE_FFMPEG_DIR", "").strip()
-        if env_dir:
-            p = Path(env_dir) / name
-            cand = str(p) if p.is_file() else None
-    if not cand:
-        env_bin = os.environ.get("JAVSCRIBE_FFMPEG", "").strip()
-        if env_bin:
-            p = Path(env_bin).with_name(name)
-            cand = str(p) if p.is_file() else None
-    _ffprobe_path = cand
+    _ffprobe_path = resolve_ffprobe()
     _ffprobe_resolved = True
-    return cand
+    return _ffprobe_path
 
 
 def reset_ffprobe_cache() -> None:
